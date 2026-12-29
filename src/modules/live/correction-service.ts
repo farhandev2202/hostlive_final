@@ -549,6 +549,9 @@ export async function createMissedSession(admin: SessionUser, input: MissedSessi
     await dbQuery(conn, 'SELECT id FROM users WHERE id = ? FOR UPDATE', [input.hostId]);
     const policy = await getPolicy(conn, input.studioId);
     if (!policy) throw badRequest('STUDIO_NOT_FOUND', 'Studio tidak ditemukan.');
+    if ((input.type === 'per_session' && !policy.allowPerSession) || (input.type === 'fulltime' && !policy.allowFulltime)) {
+      throw badRequest('TYPE_NOT_ALLOWED', 'Tipe live ini tidak diizinkan di studio tersebut.');
+    }
 
     const status: SessionState['status'] = viewers !== null ? 'done' : 'awaiting_viewers';
     const wp = wibParts(input.actualStartMs);

@@ -40,7 +40,7 @@ Satu aplikasi internal yang menyatukan aturan slot studio, atribusi pesanan per 
 ## Brand Commitments
 
 - Identitas produk: **Hostlive** — operasional studio live.
-- Sumber visual yang disepakati: `design-assets/` (Larkon), termasuk token warna, Play/Hanken Grotesk, logo, ikon, dan komponen Bootstrap/Larkon.
+- Sumber visual yang disepakati: `design-assets/` (Larkon), termasuk token warna, Inter/Hanken Grotesk, logo, ikon, dan komponen Bootstrap/Larkon.
 - Tema: terang sebagai default, dengan pilihan gelap memakai `data-bs-theme="dark"`.
 - Aksesibilitas: target WCAG 2.2 AA, fokus keyboard terlihat, label form eksplisit, status tidak hanya bergantung pada warna.
 

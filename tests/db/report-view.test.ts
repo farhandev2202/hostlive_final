@@ -47,8 +47,8 @@ describe('report page data (view + host detail)', () => {
     const view = await getReportView('2026-12', null, null, NOW);
 
     // 30000 unlinked + 100000 Frisya + 50000 Risa; TMS excluded.
-    expect(view.indicators).toMatchObject({ totalGmv: 180000, totalClosing: 3, durationMs: 50 * 60000 });
-    expect(view.indicators.gmvPerHour).toBeCloseTo(216000, 0);
+    expect(view.indicators).toMatchObject({ totalGmv: 180000, totalClosing: 3, durationMs: 60 * 60000 });
+    expect(view.indicators.gmvPerHour).toBeCloseTo(180000, 0);
 
     const frisya = view.hosts.find((h) => h.hostId === 'u_frisya')!;
     expect(frisya).toMatchObject({
@@ -72,11 +72,11 @@ describe('report page data (view + host detail)', () => {
     expect(risa.gmvPerHour).toBeCloseTo(300000, 0);
 
     const furniture = view.studios.find((s) => s.studioId === 'st_furniture')!;
-    expect(furniture).toMatchObject({ sessions: 1, sessionsDone: 1, durMs: 50 * 60000, viewers: 30, closing: 3, gmv: 180000, peakHour: 8, bestHostName: 'Frisya' });
-    expect(furniture.gmvPerHour).toBeCloseTo(216000, 0);
+    expect(furniture).toMatchObject({ sessions: 1, sessionsDone: 1, durMs: 60 * 60000, viewers: 30, closing: 3, gmv: 180000, peakHour: 8, bestHostName: 'Frisya' });
+    expect(furniture.gmvPerHour).toBeCloseTo(180000, 0);
 
     const day = view.daily.find((d) => d.date === DAY)!;
-    expect(day).toMatchObject({ activeHosts: 2, sessions: 1, durationMs: 50 * 60000, viewers: 30, closing: 3, gmv: 180000 });
+    expect(day).toMatchObject({ activeHosts: 2, sessions: 1, durationMs: 60 * 60000, viewers: 30, closing: 3, gmv: 180000 });
     expect(day.hosts).toHaveLength(2);
     const sd = view.studioDaily.find((s) => s.date === DAY && s.studioId === 'st_furniture')!;
     expect(sd).toMatchObject({ gmv: 180000, closing: 3 });

@@ -4,7 +4,7 @@ import { dbQuery, getPool, resetPool } from '@/lib/db';
 import { setupTestDb, resetAndSeed, USERS, T, insertLiveOrder } from './helpers';
 import { createStudio, createUser, deleteUser, getSettingsData, saveHostTargets, updateStudio, updateStudioAccess, updateUser } from '@/modules/settings/settings-service';
 import { startSession, stopSession, submitViewers } from '@/modules/live/live-service';
-import { getReport } from '@/modules/reports/report-service';
+import { getReportView } from '@/modules/reports/report-view-service';
 import { getHostSessions } from '@/modules/live/host-history-service';
 import { getHostHome } from '@/modules/live/live-service';
 
@@ -96,9 +96,9 @@ describe('settings: users, studios, access, and host GMV targets', () => {
     const saved = await saveHostTargets(RISA, '2026-12', [{ hostId: 'u_frisya', targetGmv: 2000000 }, { hostId: 'u_sofa', targetGmv: null }], T(day, 10, 0));
     expect(saved.count).toBe(1);
 
-    const report = await getReport('2026-12', null, T(day, 10, 1));
+    const report = await getReportView('2026-12', null, null, T(day, 10, 1));
     const host = report.hosts.find((h) => h.hostId === 'u_frisya');
-    expect(host).toMatchObject({ gmv: 1000000, targetGmv: 2000000, achievementPct: 50, tmsGmv: 700000, tmsOrders: 1 });
+    expect(host).toMatchObject({ gmv: 1000000, targetGmv: 2000000, achievementPct: 50, tmsGmv: 700000, cancellations: 1 });
 
     const hostHistory = await getHostSessions(FRISYA, T(day, 10, 2));
     expect(hostHistory.monthTarget).toMatchObject({ month: '2026-12', targetGmv: 2000000, achievedGmv: 1000000, achievementPct: 50, orderCount: 1 });

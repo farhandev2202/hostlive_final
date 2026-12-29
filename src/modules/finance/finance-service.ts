@@ -170,18 +170,22 @@ export async function getFinancePage(month: string, now: number, db: Pool | Pool
   const commissionStudios = studios.map((studio) => {
     const opening = openings.find((o) => o.studio_id === studio.id && o.opening_month <= month);
     const baseline = opening ? financeRange(opening.opening_month).start : Number.NEGATIVE_INFINITY;
-    const lines = orders.filter((o) => o.importBatchId !== null && o.studioId === studio.id && Number(o.orderTimeMs) >= baseline);
-    const settledByEnd = (o: Row) => o.statusClass === 'paid' && o.settlementTimeMs !== null && Number(o.settlementTimeMs) < range.end;
+    const studioOrders = orders.filter((o) => o.importBatchId !== null && o.studioId === studio.id);
+    const lines = studioOrders.filter((o) => Number(o.orderTimeMs) >= baseline);
+    const settledByEnd = (o: Row) => o.statusClass === 'paid' && o.settlementTimeMs !== null && Number(o.settlementTimeMs) >= baseline && Number(o.settlementTimeMs) < range.end;
     const commissionAmount = (o: Row) => o.totalIncome !== null ? money(o.totalIncome) : o.commissionStandard !== null || o.commissionAds !== null ? money(o.commissionStandard) + money(o.commissionAds) : o.estCommissionStandard !== null || o.estCommissionAds !== null || o.estBonus !== null ? money(o.estCommissionStandard) + money(o.estCommissionAds) + money(o.estBonus) : null;
     const pendingLines = lines.filter((o) => o.statusClass === 'pending' || (o.statusClass === 'paid' && !settledByEnd(o)));
-    const pending = money(opening?.pending_amount) + pendingLines.reduce((sum, o) => sum + (commissionAmount(o) ?? 0), 0);
-    const paid = money(opening?.available_amount) + lines.filter(settledByEnd).reduce((sum, o) => sum + money(o.totalIncome), 0);
+    // Pre-opening pending orders that settle later move from the opening pending balance into paid.
+    const preBaselineSettled = opening ? studioOrders.filter((o) => Number(o.orderTimeMs) < baseline && settledByEnd(o)) : [];
+    const pending = money(opening?.pending_amount) + pendingLines.reduce((sum, o) => sum + (commissionAmount(o) ?? 0), 0) - preBaselineSettled.reduce((sum, o) => sum + money(o.totalIncome), 0);
+    const paid = money(opening?.available_amount) + studioOrders.filter(settledByEnd).reduce((sum, o) => sum + money(o.totalIncome), 0);
     const studioWithdrawals = withdrawals.filter((w) => w.studio_id === studio.id && Number(w.requested_at) < range.end);
     const inTransfer = money(opening?.transfer_amount) + studioWithdrawals.filter((w) => (w.status === 'requested' || w.status === 'transferring' || (w.status === 'received' && Number(w.received_at) >= range.end) || (w.status === 'failed' && Number(w.updated_at) >= range.end))).reduce((sum, w) => sum + money(w.gross_amount), 0);
-    const withdrawn = studioWithdrawals.filter((w) => w.status === 'received' && w.received_at !== null && Number(w.received_at) < range.end).reduce((sum, w) => sum + money(w.gross_amount), 0);
+    const withdrawn = studioWithdrawals.filter((w) => w.status === 'received' && w.received_at !== null && Number(w.received_at) >= baseline && Number(w.received_at) < range.end).reduce((sum, w) => sum + money(w.gross_amount), 0);
     const available = paid - (inTransfer - money(opening?.transfer_amount)) - withdrawn;
     const review = lines.filter((o) => o.statusClass === 'review').reduce((sum, o) => sum + (commissionAmount(o) ?? 0), 0);
-    const incompleteLines = lines.filter((o) => (settledByEnd(o) && o.totalIncome === null) || (pendingLines.includes(o) && commissionAmount(o) === null) || (o.statusClass === 'paid' && o.settlementTimeMs === null)).length;
+    const incompleteLines = lines.filter((o) => (settledByEnd(o) && o.totalIncome === null) || (pendingLines.includes(o) && commissionAmount(o) === null) || (o.statusClass === 'paid' && o.settlementTimeMs === null)).length
+      + preBaselineSettled.filter((o) => o.totalIncome === null).length;
     return { studioId: studio.id as string, studioName: studio.name as string, pending, available, transferring: inTransfer, total: pending + available + inTransfer, review, confirmedOpening: Boolean(opening), incompleteLines };
   });
   const commissionTotal = commissionStudios.reduce((sum, s) => sum + s.total, 0);

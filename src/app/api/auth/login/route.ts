@@ -16,14 +16,15 @@ export async function POST(req: Request) {
     const key = username.trim().toLowerCase();
     const now = Date.now();
     const userKey = `u:${key}`;
-    const ipKey = `ip:${clientIpFromHeaders(req.headers, process.env.TRUST_PROXY === '1')}`;
-    if (loginRateLimiter.isBlocked(userKey, LOGIN_USER_LIMIT, now) || loginRateLimiter.isBlocked(ipKey, LOGIN_IP_LIMIT, now)) {
+    // Without a trusted proxy every request shares one placeholder IP, so only the username bucket applies.
+    const ipKey = process.env.TRUST_PROXY === '1' ? `ip:${clientIpFromHeaders(req.headers, true)}` : null;
+    if (loginRateLimiter.isBlocked(userKey, LOGIN_USER_LIMIT, now) || (ipKey !== null && loginRateLimiter.isBlocked(ipKey, LOGIN_IP_LIMIT, now))) {
       throw new AppError(429, 'TOO_MANY_ATTEMPTS', 'Terlalu banyak percobaan masuk. Coba lagi beberapa menit lagi.');
     }
     const user = await verifyLogin(username, password);
     if (!user) {
       loginRateLimiter.recordFailure(userKey, now);
-      loginRateLimiter.recordFailure(ipKey, now);
+      if (ipKey !== null) loginRateLimiter.recordFailure(ipKey, now);
       await dbExecute(getPool(), 'INSERT INTO audit_logs (actor_id, actor_name, action, entity, entity_id, detail_json, created_at) VALUES (NULL, ?, ?, ?, NULL, NULL, ?)', [
         username.slice(0, 60),
         'auth.login_failed',

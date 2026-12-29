@@ -8,7 +8,7 @@ Sumber otoritatif: `design-assets/` (Larkon / Bootstrap 5.3.3). Runtime: `public
 - **Semantic:** success `#22c55e`, info `#4ecac2`, warning `#f9b931`, danger `#ef5f5f`.
 - **Surface terang:** body background `#f9f7f7`, body text `#5d7186`, heading `#313b5e`, border `#eaedf1`, card `#ffffff`.
 - **Surface gelap:** body background `#22282e`, body text `#aab8c5`, border `#2f3944`, card `#282f36`. Tema diganti lewat `<html data-bs-theme="dark">`.
-- **Font:** body/UI `Play`, heading `Hanken Grotesk` (keduanya via `next/font/google`). Ukuran dasar 14px.
+- **Font:** body/UI `Inter`, heading `Hanken Grotesk` (keduanya via `next/font/google`). Ukuran dasar 14px.
 - **Radius:** card/panel `12px` (`--lk-radius`), input/tombol kecil `8px` (`--lk-radius-sm`), badge `50rem` (`--lk-radius-pill`).
 - **Shadow:** hanya `--lk-shadow-sm`, `--lk-shadow`, `--lk-shadow-lg`.
 - **Spacing:** skala `--lk-space-0..5` (0, 6px, 12px, 24px, 36px, 72px) + utilitas Bootstrap.

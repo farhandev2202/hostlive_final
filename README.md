@@ -81,7 +81,7 @@ Cakupan tes integrasi antara lain: U01–U13, U15–U19, U21, U22, finalisasi/bu
 
 ## Versi, rilis, dan pembaruan aplikasi
 
-- Versi aplikasi dibaca dari `package.json` (`version`, saat ini `1.0.0`) dan ditampilkan di footer aplikasi serta kartu **Pengaturan → Pembaruan aplikasi** (khusus admin).
+- Versi aplikasi dibaca dari `package.json` (`version`, saat ini `1.0.1`) dan ditampilkan di footer aplikasi serta kartu **Pengaturan → Pembaruan aplikasi** (khusus admin).
 - Pemeriksaan pembaruan memanggil `GET /api/app-update` (admin), yang membaca rilis terbaru dari `https://github.com/farhandev2202/hostlive_final/releases/latest` dan di-cache 10 menit. Jika versi rilis lebih baru, halaman admin menampilkan banner notifikasi yang mengarah ke Pengaturan.
 - Opsional: `GITHUB_TOKEN` untuk menaikkan batas API/private repo dan `APP_UPDATE_REPO=owner/repo` untuk mengganti repo sumber rilis.
 - Alur rilis: ubah `version` di `package.json` (mis. `1.0.1`), commit, push ke `main`, lalu buat GitHub Release dengan tag `v1.0.1` (`gh release create v1.0.1 --title "v1.0.1" --notes "..."`).
@@ -90,7 +90,7 @@ Cakupan tes integrasi antara lain: U01–U13, U15–U19, U21, U22, finalisasi/bu
 
 Tampilan memakai sistem desain Larkon dari `design-assets/` (Bootstrap 5.3.3): token `--lk-*`, katalog komponen, logo, ikon Boxicons, dan gambar sumber. Salinan runtime berada di `public/design-assets/`.
 - **CSS**: `tokens.css`, `larkon.css` (CSS Bootstrap + Larkon yang diekstrak dari `design-assets/design.html`), dan `app.css` (token font, token aksesibilitas, dan penyesuaian aplikasi berbasis variabel Larkon) dimuat berurutan di root layout. Tailwind dan aset Dashtrap sudah dihapus.
-- **Font & ikon**: Play (body) dan Hanken Grotesk (heading) via `next/font/google`; seluruh ikon UI memakai Boxicons lewat `src/components/shared/icons.tsx`; nama file font Boxicons berasal dari `design-assets/assets/icons/`.
+- **Font & ikon**: Inter (body) dan Hanken Grotesk (heading) via `next/font/google`; seluruh ikon UI memakai Boxicons lewat `src/components/shared/icons.tsx`; nama file font Boxicons berasal dari `design-assets/assets/icons/`.
 - **Logo & favicon**: `design-assets/assets/logo/logo-sm.png` dan `favicon.ico`; wordmark Hostlive memakai penanda tersebut lewat `src/components/shared/BrandMark.tsx`.
 - **Tema & shell**: `src/app/layout.tsx` memasang atribut Larkon (`data-bs-theme`, `data-menu-color`, `data-topbar-color`); halaman admin memakai kerangka `wrapper`/`topbar`/`main-nav`/`page-content`/`footer` dengan sidebar gelap 280px, dan halaman host memakai kerangka yang sama dengan bottom nav mobile. Toggle tema terang/gelap tersimpan di `localStorage` (`hl_theme`).
 - **Halaman login & profil**: kartu dan form memakai komponen Bootstrap/Larkon (`card`, `form-control`, `btn btn-primary`, alert, badge).

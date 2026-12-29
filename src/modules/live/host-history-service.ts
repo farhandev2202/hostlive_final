@@ -99,26 +99,29 @@ export async function getHostSessions(user: SessionUser, now: number, page = 1) 
     }
     return { gmv, orders, tmsGmv, tmsOrders };
   };
-  const ownRangeSums = async (sessionId: number, fromMs: number, toMs: number) => {
-    const rows = await dbQuery<AnyRow>(
-      pool,
-      `SELECT status_class AS statusClass, COUNT(*) AS cnt, COALESCE(SUM(gmv), 0) AS gmv
-         FROM orders WHERE content_type = 'LIVE' AND session_id = ? AND actual_host_id = ?
-          AND order_time_ms >= ? AND order_time_ms < ?
-        GROUP BY status_class`,
-      [sessionId, user.id, fromMs, toMs],
-    );
+  const backupParentIds = [...new Set(backupRows.filter((b) => b.hostId === user.id).map((b) => Number(b.parentId)))];
+  const backupOrderRows = backupParentIds.length
+    ? await dbQuery<AnyRow>(
+        pool,
+        `SELECT session_id AS sessionId, status_class AS statusClass, gmv, order_time_ms AS orderTimeMs
+           FROM orders WHERE content_type = 'LIVE' AND session_id IN (?) AND actual_host_id = ?`,
+        [backupParentIds, user.id],
+      )
+    : [];
+  const ownRangeSums = (sessionId: number, fromMs: number, toMs: number) => {
     let gmv = 0;
     let orders = 0;
     let tmsGmv = 0;
     let tmsOrders = 0;
-    for (const r of rows) {
+    for (const r of backupOrderRows) {
+      const t = Number(r.orderTimeMs);
+      if (Number(r.sessionId) !== sessionId || t < fromMs || t >= toMs) continue;
       if (r.statusClass === 'tms') {
         tmsGmv += Number(r.gmv);
-        tmsOrders += Number(r.cnt);
+        tmsOrders += 1;
       } else {
         gmv += Number(r.gmv);
-        orders += Number(r.cnt);
+        orders += 1;
       }
     }
     return { gmv, orders, tmsGmv, tmsOrders };
@@ -173,7 +176,7 @@ export async function getHostSessions(user: SessionUser, now: number, page = 1) 
     const bStart = Number(b.startMs);
     const bEnd = b.endMs === null ? now : Number(b.endMs);
     const overlapMs = Math.max(0, Math.min(parentEnd, bEnd) - Math.max(Number(parent.startMs), bStart));
-    const ord = await ownRangeSums(Number(parent.id), bStart, bEnd);
+    const ord = ownRangeSums(Number(parent.id), bStart, bEnd);
     entries.push({
       key: `backup-${Number(b.id)}`,
       kind: 'backup',

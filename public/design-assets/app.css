@@ -1,5 +1,5 @@
 :root {
-  --font-body: var(--font-play), "Play", system-ui, sans-serif;
+  --font-body: var(--font-inter), "Inter", system-ui, sans-serif;
   --font-display: var(--font-hanken), "Hanken Grotesk", system-ui, sans-serif;
   /* Accessible derived orange/red for text/actions; brand accents stay untouched. */
   --lk-primary-accessible: #b23a0d;

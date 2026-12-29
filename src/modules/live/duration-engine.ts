@@ -70,16 +70,3 @@ export function computeDurations(
   };
 }
 
-/** Which host actually performed at a moment: a running/completed backup covering the moment, else the main host. */
-export function pickPerformerAt(
-  ts: number,
-  main: { hostId: string },
-  backups: Array<{ hostId: string; startMs: number; endMs: number | null; status?: string }>,
-): string | null {
-  const covering = backups.filter(
-    (b) => b.startMs <= ts && (b.endMs === null ? b.status === 'running' : ts < b.endMs) && (b.status === undefined || b.status === 'running' || b.status === 'done'),
-  );
-  if (covering.length > 1) return null;
-  if (covering.length === 1) return covering[0].hostId;
-  return main.hostId;
-}

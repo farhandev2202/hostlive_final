@@ -1,10 +1,10 @@
 import type { Metadata, Viewport } from 'next';
-import { Hanken_Grotesk, Play } from 'next/font/google';
+import { Hanken_Grotesk, Inter } from 'next/font/google';
 
-const play = Play({
+const inter = Inter({
   subsets: ['latin'],
-  weight: ['400', '700'],
-  variable: '--font-play',
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-inter',
   display: 'swap',
 });
 
@@ -35,7 +35,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="id"
-      className={`${play.variable} ${hanken.variable}`}
+      className={`${inter.variable} ${hanken.variable}`}
       data-bs-theme="light"
       data-menu-color="dark"
       data-menu-size="default"

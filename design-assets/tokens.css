@@ -45,10 +45,12 @@
   --lk-nav-bg: #262d34; --lk-nav-item-color: #9097a7; --lk-nav-item-hover-color: #ffffff; --lk-nav-border-color: #2f3944;
   --lk-topbar-bg: #f9f7f7; --lk-topbar-item-color: #707793; --lk-topbar-search-bg: #eae8e8;
   /* Typography */
-  --lk-font-body: "Play", ui-sans-serif, system-ui, sans-serif;
+  --lk-font-body: "Inter", ui-sans-serif, system-ui, sans-serif;
   --lk-font-display: "Hanken Grotesk", ui-sans-serif, system-ui, sans-serif;
   --lk-font-mono: SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --lk-font-size-xs: 0.75rem; --lk-font-size-sm: 0.7875rem; --lk-font-size-base: 0.875rem; --lk-font-size-lg: 1rem; --lk-font-size-lead: 1.09375rem;
+  --lk-font-size-table-header: 0.8125rem;
+  --lk-font-size-balance: 1.75rem;
   --lk-font-size-h1: 2.25rem; --lk-font-size-h2: 1.875rem; --lk-font-size-h3: 1.5rem; --lk-font-size-h4: 1.125rem; --lk-font-size-h5: 0.9375rem; --lk-font-size-h6: 0.75rem;
   --lk-font-size-display1: 5rem; --lk-font-size-display2: 4.5rem; --lk-font-size-display3: 4rem; --lk-font-size-display4: 3.5rem; --lk-font-size-display5: 3rem; --lk-font-size-display6: 2.5rem;
   --lk-font-weight-light: 300; --lk-font-weight-normal: 400; --lk-font-weight-medium: 500; --lk-font-weight-semibold: 600; --lk-font-weight-bold: 700;
@@ -63,7 +65,7 @@
   --lk-nav-width: 280px;
   --lk-nav-width-sm: 75px;
   --lk-nav-item-icon-size: 22px;
-  --lk-nav-item-font-size: 15px;
+  --lk-nav-item-font-size: 14px;
   --lk-nav-item-padding-x: 25px;
   --lk-nav-item-padding-y: 10px;
   --lk-topbar-height: 100px;

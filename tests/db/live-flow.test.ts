@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { dbQuery, getPool, resetPool, withTransaction } from '@/lib/db';
+import { dbExecute, dbQuery, getPool, resetPool, withTransaction } from '@/lib/db';
 import { setupTestDb, resetAndSeed, USERS, T, insertLiveOrder } from './helpers';
 import {
   startSession,
@@ -7,6 +7,7 @@ import {
   submitViewers,
   continueSession,
   startBackup,
+  endBackup,
   getSessionDetail,
   getHostHome,
   getReviews,
@@ -261,6 +262,34 @@ describe('live sessions against MySQL', () => {
     expect(preview.after).toMatchObject({ orders: 1, gmv: 1000000 });
     expect(preview.diff.gmv).toBe(0);
     expect(preview.unlinkedAfter).toBe(0);
+  });
+
+  it('admin endBackup validates range and overlap, then records the confirmed end', async () => {
+    const main = await startSession(FRISYA, { studioId: 'st_furniture', type: 'fulltime' }, T(DAY, 10, 0));
+    const b1 = await startBackup(RISA, main.id, T(DAY, 10, 10));
+    await stopSession(RISA, b1.id, T(DAY, 10, 20));
+    const b2 = await startBackup(YULI, main.id, T(DAY, 10, 30));
+    const now = T(DAY, 10, 50);
+    await expect(endBackup(RISA, b2.id, T(DAY, 10, 25), 'terlalu awal', now)).rejects.toMatchObject({ code: 'INVALID_RANGE' });
+    await expect(endBackup(RISA, b2.id, T(DAY, 11, 5), 'di luar induk', now)).rejects.toMatchObject({ code: 'OUTSIDE_PARENT' });
+    await dbExecute(
+      getPool(),
+      `INSERT INTO live_sessions (studio_id, host_id, type, parent_session_id, business_date, actual_start_ms, actual_end_ms, status, viewers, verified, source, version, created_by, created_at, updated_at)
+       VALUES ('st_furniture', 'u_risa', 'backup', ?, ?, ?, ?, 'done', NULL, 0, 'live', 1, 'u_risa', 0, 0)`,
+      [main.id, DAY, T(DAY, 10, 35), T(DAY, 10, 38)],
+    );
+    await expect(endBackup(RISA, b2.id, T(DAY, 10, 40), 'bertabrakan', now)).rejects.toMatchObject({ code: 'BACKUP_OVERLAP' });
+    await dbExecute(getPool(), 'DELETE FROM live_sessions WHERE parent_session_id = ? AND host_id = ? AND actual_start_ms = ?', [main.id, 'u_risa', T(DAY, 10, 35)]);
+    const ended = await endBackup(RISA, b2.id, T(DAY, 10, 40), 'lupa dihentikan', now);
+    expect(ended).toMatchObject({ status: 'done', actualEndMs: T(DAY, 10, 40) });
+    await stopSession(FRISYA, main.id, T(DAY, 11, 0));
+    await submitViewers(FRISYA, main.id, 10, T(DAY, 11, 0));
+    const detail = await getSessionDetail(main.id, T(DAY, 11, 5));
+    expect(detail.duration.grossMs).toBe(60 * 60000);
+    expect(detail.duration.backupCoveredMs).toBe(20 * 60000);
+    expect(detail.duration.effectiveMainMs).toBe(40 * 60000);
+    const audits = await dbQuery<{ c: number }>(getPool(), "SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'backup.admin_end'");
+    expect(Number(audits[0].c)).toBe(1);
   });
 
   it('reviews group unlinked LIVE orders and suggest the nearest session', async () => {

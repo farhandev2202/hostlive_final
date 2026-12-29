@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveSlot, type SlotPolicy } from '@/modules/live/slot-engine';
-import { computeDurations, pickPerformerAt } from '@/modules/live/duration-engine';
+import { computeDurations } from '@/modules/live/duration-engine';
 import { parseRupiah, formatRupiah } from '@/lib/money';
 import { parseDdMmYyyyHms, wibParts, wibToEpoch, fmtWibTime } from '@/lib/time';
 
@@ -134,14 +134,6 @@ describe('duration engine', () => {
     const b = computeDurations({ ...base, startMs: h(8, 13), endMs: h(11, 47) }, []);
     expect(b.grossMs).toBe(214 * 60000);
     expect(b.effectiveMainMs).toBe(214 * 60000);
-  });
-
-  it('pickPerformerAt uses [start, end) and falls back to main host', () => {
-    const backups = [{ hostId: 'risa', startMs: h(8, 25), endMs: h(8, 35), status: 'done' }];
-    expect(pickPerformerAt(h(8, 25), { hostId: 'frisya' }, backups)).toBe('risa');
-    expect(pickPerformerAt(h(8, 34) + 59999, { hostId: 'frisya' }, backups)).toBe('risa');
-    expect(pickPerformerAt(h(8, 35), { hostId: 'frisya' }, backups)).toBe('frisya');
-    expect(pickPerformerAt(h(8, 24), { hostId: 'frisya' }, backups)).toBe('frisya');
   });
 });
 

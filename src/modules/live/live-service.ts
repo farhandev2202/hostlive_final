@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 import type { PoolConnection } from 'mysql2/promise';
-import { dbExecute, dbQuery, getPool, withTransaction, AppError, badRequest, conflict, forbidden, notFound } from '@/lib/db';
-import { DAY_MS, MINUTE_MS, wibParts, wibToEpoch, minutesToHhmm, fmtWibTime, fmtWibDate, businessDateOf, monthOf } from '@/lib/time';
+import { dbExecute, dbQuery, getPool, withTransaction, badRequest, conflict, forbidden, notFound } from '@/lib/db';
+import { DAY_MS, MINUTE_MS, wibParts, wibToEpoch, minutesToHhmm, fmtWibTime, fmtWibDate, monthOf } from '@/lib/time';
 import { formatRupiah } from '@/lib/money';
 import { resolveSlot, type SlotDecision, type SlotPolicy } from './slot-engine';
-import { computeDurations, pickPerformerAt } from './duration-engine';
+import { computeDurations } from './duration-engine';
 import type { SessionUser } from '@/lib/auth';
 
 type AnyRow = Record<string, any>;
@@ -1072,9 +1072,6 @@ export async function getReviews(now: number) {
     pendingCount,
   };
 }
-
-// Referenced by tests/fixtures; keep pickPerformerAt import used for callers needing performer preview.
-export { pickPerformerAt, businessDateOf, AppError };
 
 // ---------------------------------------------------------------- admin period stats
 

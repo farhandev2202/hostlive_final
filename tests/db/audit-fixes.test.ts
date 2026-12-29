@@ -5,7 +5,6 @@ import { applyCorrection, createMissedSession } from '@/modules/live/correction-
 import { getHostSessions } from '@/modules/live/host-history-service';
 import { continueSession, startBackup, startSession, stopSession, submitViewers } from '@/modules/live/live-service';
 import { commitImport } from '@/modules/imports/import-service';
-import { getReport } from '@/modules/reports/report-service';
 import { getHostReportDetail, getReportView } from '@/modules/reports/report-view-service';
 import { createStudio, getSettingsData, updateStudioAccess, updateUser } from '@/modules/settings/settings-service';
 import { makeXlsx, orderRow, TEST_HEADERS } from '../helpers/make-xlsx';
@@ -56,6 +55,19 @@ describe('audit fixes', () => {
     );
     expect(detail.session.slotStartMinute).toBe(690);
     expect(detail.session.targetEndMs).toBe(T(DAY, 12, 30));
+  });
+
+  it('rejects a missed session whose type is disabled for the studio', async () => {
+    const st = await createStudio(
+      RISA,
+      { name: 'Per Sesi Saja', openMinute: 600, closeMinute: 1200, perSessionMinutes: 60, earlyToleranceMin: 10, lateToleranceMin: 15, allowPerSession: true, allowFulltime: false, hostIds: [FRISYA.id] },
+      T(DAY, 8, 0),
+    );
+    await expect(
+      createMissedSession(RISA, { studioId: st.id, hostId: FRISYA.id, type: 'fulltime', actualStartMs: T(DAY, 9, 5), actualEndMs: T(DAY, 10, 0), viewers: 5, reason: 'lupa' }, T(DAY, 11, 0)),
+    ).rejects.toMatchObject({ code: 'TYPE_NOT_ALLOWED' });
+    const rows = await dbQuery<{ c: number }>(getPool(), 'SELECT COUNT(*) AS c FROM live_sessions');
+    expect(Number(rows[0].c)).toBe(0);
   });
 
   it('converts Fulltime to Per Sesi at a valid aligned slot', async () => {
@@ -109,7 +121,7 @@ describe('audit fixes', () => {
     await submitViewers(FRISYA, s.id, 5, T(DAY, 9, 0));
     await updateUser(RISA, FRISYA.id, { active: false }, T(DAY, 9, 5));
 
-    const report = await getReport('2026-12', null, T(DAY, 9, 10));
+    const report = await getReportView('2026-12', null, null, T(DAY, 9, 10));
     const host = report.hosts.find((h) => h.hostId === FRISYA.id);
     expect(host).toBeTruthy();
     expect(host).toMatchObject({ hostName: 'Frisya', sessionsDone: 1, gmv: 100000 });
@@ -154,6 +166,11 @@ describe('audit fixes', () => {
     expect(jul.indicators.durationMs).toBe(10 * 60000);
     expect(aug.indicators.durationMs).toBe(30 * 60000);
     expect(aug.indicators.totalGmv).toBe(100000);
+    const julDetail = await getHostReportDetail('2026-07', FRISYA.id, null, T('2026-08-01', 1, 0));
+    expect(julDetail.sessions.find((x) => x.id === s.id)?.effectiveMs).toBe(10 * 60000);
+    const augDetail = await getHostReportDetail('2026-08', FRISYA.id, null, T('2026-08-01', 1, 0));
+    const augSession = augDetail.sessions.find((x) => x.id === s.id);
+    expect(augSession).toMatchObject({ effectiveMs: 30 * 60000, ownGmv: 100000, ownClosing: 1 });
   });
 
   it('reports the same studio session count with and without a host filter', async () => {

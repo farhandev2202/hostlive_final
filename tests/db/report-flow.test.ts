@@ -3,7 +3,8 @@ import { dbExecute, dbQuery, getPool, resetPool } from '@/lib/db';
 import { setupTestDb, resetAndSeed, USERS, T, insertLiveOrder } from './helpers';
 import { getAdminPeriodStats, listMainSessions, startSession, stopSession, submitViewers } from '@/modules/live/live-service';
 import { applyCorrection, previewCorrection, assignOrderManual } from '@/modules/live/correction-service';
-import { finalizeMonth, getReport, reopenMonth, verifyAllValid } from '@/modules/reports/report-service';
+import { finalizeMonth, reopenMonth, verifyAllValid } from '@/modules/reports/report-service';
+import { getReportView } from '@/modules/reports/report-view-service';
 import { getFinancePage } from '@/modules/finance/finance-service';
 import { getHostSessions } from '@/modules/live/host-history-service';
 
@@ -39,16 +40,17 @@ describe('reports, verification and finalization', () => {
     const verified = await verifyAllValid(RISA, '2026-12', T(day, 9, 10));
     expect(verified.verifiedCount).toBe(1);
 
-    const report = await getReport('2026-12', null, T(day, 9, 11));
+    const report = await getReportView('2026-12', null, null, T(day, 9, 11));
     expect(report.final.status).toBe('draft');
-    expect(report.quality.verifiedSessions).toBe(1);
+    expect(report.completeness.unverifiedSessions).toBe(0);
     expect(report.hosts.find((h) => h.hostId === 'u_frisya')?.sessionsDone).toBe(1);
 
     await seedFinanceForClose();
     const finalized = await finalizeMonth(RISA, '2026-12', T('2027-01-01', 9, 12));
     expect(finalized.final.status).toBe('final');
-    expect(finalized.final.snapshot).toBeTruthy();
     expect(finalized.finalBlockers).toHaveLength(0);
+    const snapshot = await dbQuery<{ snapshot_json: string | null }>(getPool(), "SELECT snapshot_json FROM monthly_reports WHERE month = '2026-12'");
+    expect(snapshot[0]?.snapshot_json).toBeTruthy();
 
     // U19: correction touching a finalized month is rejected and nothing changes
     const preview = await previewCorrection(s.id, { actualStartMs: T(day, 7, 55) }, T(day, 9, 13));
@@ -60,7 +62,7 @@ describe('reports, verification and finalization', () => {
     ).rejects.toMatchObject({
       code: 'MONTH_FINAL',
     });
-    const still = await getReport('2026-12', null, T(day, 9, 14));
+    const still = await getReportView('2026-12', null, null, T(day, 9, 14));
     expect(still.hosts.find((h) => h.hostId === 'u_frisya')?.mainMs).toBe(60 * 60000);
 
     // Reopen requires a reason and restores draft status
@@ -82,20 +84,12 @@ describe('reports, verification and finalization', () => {
     await submitViewers(FRISYA, s.id, 10, T(day, 9, 0));
     await dbExecute(getPool(), 'UPDATE orders SET import_batch_id = 1');
 
-    const report = await getReport('2026-12', null, T(day, 9, 5));
+    const report = await getReportView('2026-12', null, null, T(day, 9, 5));
     const host = report.hosts.find((h) => h.hostId === 'u_frisya');
-    expect(host).toMatchObject({ gmv: 100000, orderCount: 1, tmsGmv: 100000, tmsOrders: 2 });
-    expect(report.quality).toMatchObject({
-      liveGmv: 100000,
-      liveOrderCount: 1,
-      tmsGmv: 100000,
-      tmsOrders: 2,
-      grossGmv: 200000,
-      attributedGmv: 100000,
-      tmsAttributedGmv: 100000,
-      unlinkedOrders: 0,
-    });
-    expect(report.topProducts.every((p) => p.gmv === 100000)).toBe(true);
+    expect(host).toMatchObject({ gmv: 100000, closing: 1, grossGmv: 200000, tmsGmv: 100000, cancellations: 2 });
+    expect(report.indicators).toMatchObject({ totalGmv: 100000, totalClosing: 1 });
+    expect(report.completeness).toMatchObject({ unlinkedOrders: 0, unverifiedSessions: 1 });
+    expect(report.products.every((p) => p.gmv === 100000)).toBe(true);
     expect(report.canFinalize).toBe(false); // still unverified, not because of TMS
     const verified = await verifyAllValid(RISA, '2026-12', T(day, 9, 6));
     expect(verified.verifiedCount).toBe(1);
@@ -122,21 +116,21 @@ describe('reports, verification and finalization', () => {
   it('blocks finalization while a session is unverified or still open', async () => {
     const day = '2026-12-10';
     const s = await startSession(FRISYA, { studioId: 'st_furniture', type: 'fulltime' }, T(day, 8, 0));
-    const report1 = await getReport('2026-12', null, T(day, 8, 30));
-    expect(report1.quality.runningSessions).toBe(1);
+    const report1 = await getReportView('2026-12', null, null, T(day, 8, 30));
+    expect(report1.completeness.runningSessions).toBe(1);
     expect(report1.canFinalize).toBe(false);
     await expect(finalizeMonth(RISA, '2026-12', T('2027-01-01', 8, 31))).rejects.toMatchObject({ code: 'FINALIZE_BLOCKED' });
     await stopSession(FRISYA, s.id, T(day, 9, 0));
-    const report2 = await getReport('2026-12', null, T(day, 9, 1));
-    expect(report2.quality.awaitingViewers).toBe(1);
+    const report2 = await getReportView('2026-12', null, null, T(day, 9, 1));
+    expect(report2.completeness.awaitingViewers).toBe(1);
     expect(report2.canFinalize).toBe(false);
     await submitViewers(FRISYA, s.id, 4, T(day, 9, 1));
-    const report3 = await getReport('2026-12', null, T(day, 9, 2));
-    expect(report3.quality.unverifiedSessions).toHaveLength(1);
+    const report3 = await getReportView('2026-12', null, null, T(day, 9, 2));
+    expect(report3.completeness.unverifiedSessions).toBe(1);
     expect(report3.canFinalize).toBe(false);
     const v = await verifyAllValid(RISA, '2026-12', T(day, 9, 3));
     expect(v.verifiedCount).toBe(1);
-    const report4 = await getReport('2026-12', null, T(day, 9, 4));
+    const report4 = await getReportView('2026-12', null, null, T(day, 9, 4));
     expect(report4.canFinalize).toBe(true);
   });
 
@@ -154,9 +148,9 @@ describe('reports, verification and finalization', () => {
     // Manual attribution is kept as-is and surfaces as a conflict instead of being silently moved.
     expect(corrected.orders.totalGmv).toBe(100000);
 
-    const report = await getReport('2026-12', null, T(day, 9, 15));
-    expect(report.quality.manualConflicts).toBe(1);
+    const report = await getReportView('2026-12', null, null, T(day, 9, 15));
     expect(report.finalBlockers.some((b) => b.includes('penetapan manual'))).toBe(true);
+    expect(report.canFinalize).toBe(false);
     await verifyAllValid(RISA, '2026-12', T(day, 9, 16));
     await expect(finalizeMonth(RISA, '2026-12', T('2027-01-01', 9, 17))).rejects.toMatchObject({ code: 'FINALIZE_BLOCKED' });
   });
@@ -188,5 +182,11 @@ describe('reports, verification and finalization', () => {
     await expect(setSessionVerified(RISA, s.id, true, T('2026-12-10', 8, 10))).rejects.toMatchObject({ code: 'SESSION_NOT_DONE' });
     await getPool().query(`INSERT INTO monthly_reports (month, status) VALUES ('2026-12', 'final')`);
     await expect(setSessionVerified(RISA, s.id, false, T('2026-12-10', 8, 11))).rejects.toMatchObject({ code: 'MONTH_FINAL' });
+  });
+
+  it('blocks reopening an older month while a later month is final', async () => {
+    await dbExecute(getPool(), "INSERT INTO monthly_reports (month, status) VALUES ('2026-11', 'final'), ('2026-12', 'final')");
+    await expect(reopenMonth(RISA, '2026-11', 'koreksi', T('2027-01-02', 9, 0))).rejects.toMatchObject({ code: 'LATER_MONTH_FINAL' });
+    expect((await reopenMonth(RISA, '2026-12', 'koreksi', T('2027-01-02', 9, 1))).status).toBe('draft');
   });
 });

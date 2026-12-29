@@ -23,7 +23,7 @@ design-assets/
 ## Sumber & Versi
 
 - Bootstrap **5.3.3**, CSS diambil dari `Larkon/public/source/scss` (dikompilasi saat build).
-- Font: **Play** (body/UI, `--lk-font-body`) dan **Hanken Grotesk** (heading, `--lk-font-display`) — keduanya di-inline di `design.html`; di proyek baru ambil dari Google Fonts.
+- **Inter** untuk teks, navigasi, dan angka. **Hanken Grotesk** untuk judul. Kedua font tertanam di `design.html` agar katalog bisa dibuka offline. Jika hanya menyalin `tokens.css`, muat kedua font secara terpisah di proyek baru.
 - Mode gelap memakai atribut `data-bs-theme="dark"` pada `<html>` (bukan `data-theme`).
 - Cakupan katalog: 22 komponen UI, 11 halaman form, 2 tabel, 2 ikon, plus Overview. Halaman aplikasi (dashboard, app-*, auth-*, charts-*, maps-*, pages-*) **tidak** termasuk.
 
@@ -51,7 +51,7 @@ Kapan pakai: `primary` untuk satu aksi utama per area; `success/info/warning/dan
 
 | Peran | Token | Nilai |
 |---|---|---|
-| Font body/UI | `--lk-font-body` | `"Play", sans-serif` |
+| Font body/UI | `--lk-font-body` | `"Inter", sans-serif` |
 | Font heading | `--lk-font-display` | `"Hanken Grotesk", sans-serif` |
 | Mono | `--lk-font-mono` | stack monospace |
 | Ukuran dasar | `--lk-font-size-base` | `0.875rem` (14px) |
@@ -61,7 +61,19 @@ Kapan pakai: `primary` untuk satu aksi utama per area; `success/info/warning/dan
 | Weight | `--lk-font-weight-light` … `-bold` | `300` `400` `500` `600` `700` |
 | Line-height | `--lk-line-height-base` / `-heading` | `1.5` / `1.1` |
 
-Aturan: heading selalu `--lk-font-display` weight 600 (kelas `.h1`–`.h6`/`h1`–`h6` sudah benar); isi/UI pakai `--lk-font-body`; ukuran teks minimal `0.75rem`; jangan menambah font family baru.
+Gunakan Hanken Grotesk dengan bobot 600 untuk heading standar. Pertahankan ukuran teks minimal `0.75rem` dan gunakan dua keluarga font di atas untuk antarmuka.
+
+| Elemen | Token ukuran | Ukuran | Bobot |
+|---|---|---|---|
+| Judul halaman | `--lk-font-size-h3` | 24px | 700 |
+| Judul kartu | `--lk-font-size-lg` | 16px | 600 |
+| Sidebar | `--lk-nav-item-font-size` | 14px | 500 |
+| Kepala tabel | `--lk-font-size-table-header` | 13px | 600 |
+| Isi tabel | `--lk-font-size-base` | 14px | 400 |
+| Nominal transaksi | `--lk-font-size-base` | 14px | 500 |
+| Saldo akhir | `--lk-font-size-balance` | 28px | 700 |
+
+Lihat contoh **Transaksi kas** di [Overview](design.html#page-overview). Kelas `.amount` pada sel nominal dan `.balance` pada saldo memakai `font-variant-numeric: tabular-nums` agar setiap digit sama lebar. Ratakan nominal ke kanan dan gunakan `white-space: nowrap` agar simbol mata uang dan angka tetap satu baris.
 
 ### Spacing, Radius, Shadow
 
@@ -71,7 +83,7 @@ Aturan: heading selalu `--lk-font-display` weight 600 (kelas `.h1`–`.h6`/`h1`�
 
 ### Layout
 
-`--lk-nav-width: 280px`, `--lk-nav-width-sm: 75px`, `--lk-topbar-height: 100px`, `--lk-footer-height: 60px`, `--lk-logo-height: 24px`, `--lk-logo-height-sm: 26px`, `--lk-nav-item-font-size: 15px`, `--lk-nav-item-icon-size: 22px`, padding item `25px`/`10px`, breakpoint `1140px` (di ≤1040px sidebar default tersembunyi). Nilai ini sama dengan CSS hasil kompilasi Larkon.
+`--lk-nav-width: 280px`, `--lk-nav-width-sm: 75px`, `--lk-topbar-height: 100px`, `--lk-footer-height: 60px`, `--lk-logo-height: 24px`, `--lk-logo-height-sm: 26px`, `--lk-nav-item-font-size: 14px`, `--lk-nav-item-icon-size: 22px`, padding item `25px`/`10px`, breakpoint `1140px` (di ≤1040px sidebar default tersembunyi).
 
 ## Shell & Layout
 

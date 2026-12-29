@@ -225,7 +225,7 @@ export async function buildReportView(
     fulltimeSessions: number;
     viewers: number;
   };
-  type StudioSessionAgg = { sessions: number; sessionsDone: number; durMs: number; viewers: number };
+  type StudioSessionAgg = { sessions: number; sessionsDone: number; durMs: number; backupMs: number; viewers: number };
   type DayHostAgg = { mainMs: number; backupMs: number; sessions: number; viewers: number };
   const hostAgg = new Map<string, HostAgg>();
   const studioSessionAgg = new Map<string, StudioSessionAgg>();
@@ -261,7 +261,7 @@ export async function buildReportView(
   const ensureStudio = (id: string): StudioSessionAgg => {
     let a = studioSessionAgg.get(id);
     if (!a) {
-      a = { sessions: 0, sessionsDone: 0, durMs: 0, viewers: 0 };
+      a = { sessions: 0, sessionsDone: 0, durMs: 0, backupMs: 0, viewers: 0 };
       studioSessionAgg.set(id, a);
     }
     return a;
@@ -333,6 +333,8 @@ export async function buildReportView(
         ensureHost(hostAgg, b.hostId).backupMs += overlap;
         ensureHost(studioHostAgg, `${studio}|${b.hostId}`).backupMs += overlap;
         ensureDayHost(slice.dateStr, b.hostId).backupMs += overlap;
+        st.backupMs += overlap;
+        addSessionDay(slice.dateStr, overlap, 0, false);
       }
     }
   }
@@ -475,7 +477,7 @@ export async function buildReportView(
   const studioRows: ReportStudioRow[] = selectedStudios.map((st) => {
     const sa = studioSessionAgg.get(st.id);
     const ord = studioOrder.get(st.id) ?? { closing: 0, gmv: 0 };
-    let durMs = sa?.durMs ?? 0;
+    let durMs = (sa?.durMs ?? 0) + (sa?.backupMs ?? 0);
     let sessions = sa?.sessions ?? 0;
     let viewers = sa?.viewers ?? 0;
     if (hostId) {
@@ -597,9 +599,7 @@ export async function buildReportView(
     };
   });
 
-  const totalDurationMs = hostId
-    ? hostRows.find((h) => h.hostId === hostId)?.totalMs ?? 0
-    : studioRows.reduce((s, r) => s + r.durMs, 0);
+  const totalDurationMs = studioRows.reduce((s, r) => s + r.durMs, 0);
 
   const heatmap: ReportHeatCell[] = [...seq.values()]
     .filter((c) => selectedStudios.some((s) => s.id === c.studioId))
@@ -759,19 +759,19 @@ export async function getHostReportDetail(month: string, hostId: string, studioI
   if (!user) throw new Error('Pengguna tidak ditemukan.');
 
   const studioSql = studioId ? ' AND s.studio_id = ?' : '';
-  const params: unknown[] = studioId ? [hostId, range.startDate, range.endDateExclusive, studioId] : [hostId, range.startDate, range.endDateExclusive];
+  const params: unknown[] = studioId ? [hostId, range.endMs, range.startMs, studioId] : [hostId, range.endMs, range.startMs];
   const mainRows = await dbQuery<AnyRow>(
     pool,
     `SELECT s.id, s.studio_id AS studioId, st.name AS studioName, s.type, s.status, s.business_date AS businessDate, s.viewers,
             s.actual_start_ms AS startMs, s.actual_end_ms AS endMs
        FROM live_sessions s JOIN studios st ON st.id = s.studio_id
-      WHERE s.host_id = ? AND s.type <> 'backup' AND s.business_date >= ? AND s.business_date < ?${studioSql}`,
+      WHERE s.host_id = ? AND s.type <> 'backup' AND s.actual_start_ms < ? AND (s.actual_end_ms IS NULL OR s.actual_end_ms > ?)${studioSql}`,
     params,
   );
   const backupRows = await dbQuery<AnyRow>(
     pool,
     `SELECT b.id, b.parent_session_id AS parentId, b.host_id AS hostId, b.status, b.actual_start_ms AS startMs, b.actual_end_ms AS endMs
-       FROM live_sessions b WHERE b.type = 'backup' AND b.host_id = ? AND b.business_date >= ? AND b.business_date < ?${studioId ? ' AND b.studio_id = ?' : ''}`,
+       FROM live_sessions b WHERE b.type = 'backup' AND b.host_id = ? AND b.actual_start_ms < ? AND (b.actual_end_ms IS NULL OR b.actual_end_ms > ?)${studioId ? ' AND b.studio_id = ?' : ''}`,
     params,
   );
   const parentIds = [...new Set(backupRows.map((b) => Number(b.parentId)))];
@@ -806,17 +806,31 @@ export async function getHostReportDetail(month: string, hostId: string, studioI
   );
   for (const r of orderAgg) ownBySession.set(Number(r.sessionId), { gmv: Number(r.gmv), closing: Number(r.closing) });
 
+  const mainIds = mainRows.map((m) => Number(m.id));
+  const relatedBackupRows = mainIds.length
+    ? await dbQuery<AnyRow>(
+        pool,
+        `SELECT parent_session_id AS parentId, host_id AS hostId, status, actual_start_ms AS startMs, actual_end_ms AS endMs
+           FROM live_sessions WHERE parent_session_id IN (?) AND type = 'backup' AND status = 'done' AND actual_end_ms IS NOT NULL`,
+        [mainIds],
+      )
+    : [];
+  const backupOwnRows = parentIds.length
+    ? await dbQuery<AnyRow>(
+        pool,
+        `SELECT order_id AS orderId, session_id AS sessionId, gmv, order_time_ms AS orderTimeMs
+           FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND actual_host_id = ? AND session_id IN (?)
+            AND order_time_ms >= ? AND order_time_ms < ?`,
+        [hostId, parentIds, range.startMs, range.endMs],
+      )
+    : [];
   const sessionsOut: HostReportDetail['sessions'] = [];
   for (const m of mainRows) {
     const id = Number(m.id);
-    const relatedBackups = await dbQuery<AnyRow>(
-      pool,
-      `SELECT host_id AS hostId, status, actual_start_ms AS startMs, actual_end_ms AS endMs FROM live_sessions WHERE parent_session_id = ? AND type = 'backup' AND status = 'done' AND actual_end_ms IS NOT NULL`,
-      [id],
-    );
+    const relatedBackups = relatedBackupRows.filter((b) => Number(b.parentId) === id);
     const endMs = m.endMs === null ? now : Number(m.endMs);
     const bd = computeDurations(
-      { startMs: Number(m.startMs), endMs, hostId },
+      { startMs: Math.max(Number(m.startMs), range.startMs), endMs: Math.min(endMs, range.endMs), hostId },
       relatedBackups.map((b) => ({ hostId: b.hostId as string, startMs: Number(b.startMs), endMs: Number(b.endMs) })),
     );
     const own = ownBySession.get(id);
@@ -839,15 +853,11 @@ export async function getHostReportDetail(month: string, hostId: string, studioI
     const parent = parents.find((p) => Number(p.id) === Number(b.parentId));
     if (!parent) continue;
     const bEnd = b.endMs === null ? now : Number(b.endMs);
-    const overlap = Math.max(0, Math.min(parent.endMs === null ? now : Number(parent.endMs), bEnd) - Math.max(Number(parent.startMs), Number(b.startMs)));
-    const ownRows = await dbQuery<AnyRow>(
-      pool,
-      `SELECT COUNT(DISTINCT order_id) AS closing, COALESCE(SUM(gmv), 0) AS gmv
-         FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND actual_host_id = ? AND session_id = ?
-          AND order_time_ms >= ? AND order_time_ms < ?`,
-      [hostId, Number(parent.id), Number(b.startMs), bEnd],
-    );
-    const own = ownRows[0];
+    const parentEnd = parent.endMs === null ? now : Number(parent.endMs);
+    const overlap = Math.max(0, Math.min(parentEnd, bEnd, range.endMs) - Math.max(Number(parent.startMs), Number(b.startMs), range.startMs));
+    const fromMs = Math.max(Number(b.startMs), range.startMs);
+    const toMs = Math.min(bEnd, range.endMs);
+    const own = backupOwnRows.filter((o) => Number(o.sessionId) === Number(parent.id) && Number(o.orderTimeMs) >= fromMs && Number(o.orderTimeMs) < toMs);
     sessionsOut.push({
       id: Number(b.id),
       studioName: parent.studioName,
@@ -859,8 +869,8 @@ export async function getHostReportDetail(month: string, hostId: string, studioI
       viewers: null,
       effectiveMs: 0,
       backupMs: overlap,
-      ownGmv: Number(own?.gmv ?? 0),
-      ownClosing: Number(own?.closing ?? 0),
+      ownGmv: own.reduce((sum, o) => sum + Number(o.gmv), 0),
+      ownClosing: new Set(own.map((o) => o.orderId)).size,
     });
   }
   sessionsOut.sort((a, b) => b.startMs - a.startMs);

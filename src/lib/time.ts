@@ -35,10 +35,6 @@ export function wibToEpoch(dateStr: string, minuteOfDay: number, second = 0): nu
   return Date.UTC(y, m - 1, d, 0, 0, 0) + minuteOfDay * MINUTE_MS + second * 1000 - WIB_OFFSET_MS;
 }
 
-export function businessDateOf(ms: number): string {
-  return wibParts(ms).dateStr;
-}
-
 /** Split [startMs, endMs) into WIB calendar-day slices. */
 export function splitByWibDay(startMs: number, endMs: number): Array<{ dateStr: string; startMs: number; endMs: number }> {
   const out: Array<{ dateStr: string; startMs: number; endMs: number }> = [];
