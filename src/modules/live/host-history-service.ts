@@ -74,7 +74,7 @@ export async function getHostSessions(user: SessionUser, now: number, page = 1) 
   const orderRows = allRelevantMainIds.length
     ? await dbQuery<AnyRow>(
         pool,
-        `SELECT session_id AS sessionId, actual_host_id AS actualHostId, status_class AS statusClass, COUNT(*) AS cnt, COALESCE(SUM(gmv), 0) AS gmv
+        `SELECT session_id AS sessionId, actual_host_id AS actualHostId, status_class AS statusClass, COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv
            FROM orders WHERE content_type = 'LIVE' AND session_id IN (?) GROUP BY session_id, actual_host_id, status_class`,
         [allRelevantMainIds],
       )
@@ -103,28 +103,28 @@ export async function getHostSessions(user: SessionUser, now: number, page = 1) 
   const backupOrderRows = backupParentIds.length
     ? await dbQuery<AnyRow>(
         pool,
-        `SELECT session_id AS sessionId, status_class AS statusClass, gmv, order_time_ms AS orderTimeMs
+        `SELECT order_id AS orderId, session_id AS sessionId, status_class AS statusClass, gmv, order_time_ms AS orderTimeMs
            FROM orders WHERE content_type = 'LIVE' AND session_id IN (?) AND actual_host_id = ?`,
         [backupParentIds, user.id],
       )
     : [];
   const ownRangeSums = (sessionId: number, fromMs: number, toMs: number) => {
     let gmv = 0;
-    let orders = 0;
     let tmsGmv = 0;
-    let tmsOrders = 0;
+    const orderIds = new Set<string>();
+    const tmsOrderIds = new Set<string>();
     for (const r of backupOrderRows) {
       const t = Number(r.orderTimeMs);
       if (Number(r.sessionId) !== sessionId || t < fromMs || t >= toMs) continue;
       if (r.statusClass === 'tms') {
         tmsGmv += Number(r.gmv);
-        tmsOrders += 1;
+        tmsOrderIds.add(String(r.orderId));
       } else {
         gmv += Number(r.gmv);
-        orders += 1;
+        orderIds.add(String(r.orderId));
       }
     }
-    return { gmv, orders, tmsGmv, tmsOrders };
+    return { gmv, orders: orderIds.size, tmsGmv, tmsOrders: tmsOrderIds.size };
   };
 
   const entries: HostHistoryEntry[] = [];

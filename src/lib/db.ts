@@ -41,10 +41,6 @@ export async function query<T = RowDataPacket>(sql: string, params: unknown[] = 
   return dbQuery<T>(getPool(), sql, params);
 }
 
-export async function execute(sql: string, params: unknown[] = []): Promise<ResultSetHeader> {
-  return dbExecute(getPool(), sql, params);
-}
-
 export async function withTransaction<T>(fn: (conn: PoolConnection) => Promise<T>): Promise<T> {
   const conn = await getPool().getConnection();
   try {

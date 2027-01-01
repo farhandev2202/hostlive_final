@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import bcrypt from 'bcryptjs';
 import { dbQuery, getPool, resetPool } from '@/lib/db';
 import { setupTestDb, resetAndSeed, USERS, T, insertLiveOrder } from './helpers';
-import { createStudio, createUser, deleteUser, getSettingsData, saveHostTargets, updateStudio, updateStudioAccess, updateUser } from '@/modules/settings/settings-service';
+import { createStudio, createUser, deleteUser, getSettingsData, saveHostTargets, updateStudio, updateUser } from '@/modules/settings/settings-service';
 import { startSession, stopSession, submitViewers } from '@/modules/live/live-service';
 import { getReportView } from '@/modules/reports/report-view-service';
 import { getHostSessions } from '@/modules/live/host-history-service';
@@ -65,7 +65,7 @@ describe('settings: users, studios, access, and host GMV targets', () => {
 
     const yuliHomeBefore = await getHostHome(YULI, T('2026-12-10', 10, 0));
     expect(yuliHomeBefore.studios.some((s) => s.id === studio.id)).toBe(false);
-    await updateStudioAccess(RISA, studio.id, ['u_frisya', 'u_yuli'], T('2026-12-10', 9, 2));
+    await updateStudio(RISA, studio.id, { hostIds: ['u_frisya', 'u_yuli'] }, T('2026-12-10', 9, 2));
     const yuliHomeAfter = await getHostHome(YULI, T('2026-12-10', 10, 0));
     expect(yuliHomeAfter.studios.some((s) => s.id === studio.id)).toBe(true);
 

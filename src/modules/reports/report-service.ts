@@ -1,11 +1,15 @@
 import type { PoolConnection, Pool } from 'mysql2/promise';
 import { dbExecute, dbQuery, withTransaction, badRequest, conflict, notFound } from '@/lib/db';
-import { wibToEpoch } from '@/lib/time';
+import { WIB_OFFSET_MS, wibToEpoch } from '@/lib/time';
 import { writeAudit } from '@/modules/live/live-service';
 import type { SessionUser } from '@/lib/auth';
 
 type AnyRow = Record<string, any>;
 type Conn = PoolConnection | Pool;
+
+function wibMonthSql(column: string) {
+  return `DATE_FORMAT(DATE_ADD('1970-01-01 00:00:00', INTERVAL ((${column} + ${WIB_OFFSET_MS}) DIV 1000) SECOND), '%Y-%m')`;
+}
 
 export function monthRange(month: string): { startMs: number; endMs: number; startDate: string; endDateExclusive: string } {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw badRequest('INVALID_MONTH', 'Format bulan harus YYYY-MM.');
@@ -82,8 +86,32 @@ export async function finalizeMonth(admin: SessionUser, month: string, now: numb
     const { financeRange, getFinancePage } = await import('@/modules/finance/finance-service');
     const period = financeRange(month);
     if (period.end > now) throw conflict('MONTH_NOT_ENDED', 'Bulan berjalan belum dapat ditutup.');
-    const earlier = await dbQuery<AnyRow>(conn, "SELECT month FROM monthly_reports WHERE month < ? AND status <> 'final' ORDER BY month DESC LIMIT 1", [month]);
-    if (earlier.length) throw conflict('PRIOR_MONTH_OPEN', `Selesaikan bulan ${earlier[0].month} lebih dahulu.`);
+    const startMs = wibToEpoch(`${month}-01`, 0);
+    const [earlierMonths, finalMonthsRows] = await Promise.all([
+      dbQuery<AnyRow>(
+        conn,
+        `SELECT DISTINCT month FROM (
+           SELECT month FROM monthly_reports WHERE month < ? AND status <> 'final'
+           UNION ALL SELECT LEFT(business_date, 7) FROM live_sessions WHERE business_date < ?
+           UNION ALL SELECT ${wibMonthSql('order_time_ms')} FROM orders WHERE order_time_ms < ?
+           UNION ALL SELECT opening_month FROM finance_bank_accounts WHERE opening_month < ?
+           UNION ALL SELECT ${wibMonthSql('requested_at')} FROM finance_withdrawals WHERE requested_at < ?
+           UNION ALL SELECT ${wibMonthSql('received_at')} FROM finance_withdrawals WHERE received_at IS NOT NULL AND received_at < ?
+           UNION ALL SELECT ${wibMonthSql('failed_at')} FROM finance_withdrawals WHERE failed_at IS NOT NULL AND failed_at < ?
+           UNION ALL SELECT ${wibMonthSql('paid_at')} FROM finance_expenses WHERE paid_at < ?
+           UNION ALL SELECT ${wibMonthSql('acquired_at')} FROM finance_assets WHERE acquired_at < ?
+           UNION ALL SELECT ${wibMonthSql('disposed_at')} FROM finance_assets WHERE disposed_at IS NOT NULL AND disposed_at < ?
+           UNION ALL SELECT ${wibMonthSql('occurred_at')} FROM finance_bank_movements WHERE occurred_at < ?
+           UNION ALL SELECT opening_month FROM finance_commission_openings WHERE opening_month < ?
+           UNION ALL SELECT month FROM finance_bank_reconciliations WHERE month < ?
+         ) x ORDER BY month`,
+        [month, month, startMs, month, startMs, startMs, startMs, startMs, startMs, startMs, startMs, month, month],
+      ),
+      dbQuery<AnyRow>(conn, "SELECT month FROM monthly_reports WHERE month < ? AND status = 'final'", [month]),
+    ]);
+    const finalized = new Set(finalMonthsRows.map((r) => String(r.month)));
+    const openMonth = earlierMonths.map((r) => String(r.month)).find((m) => m && !finalized.has(m));
+    if (openMonth) throw conflict('PRIOR_MONTH_OPEN', `Selesaikan bulan ${openMonth} lebih dahulu.`);
     await dbExecute(conn, `INSERT INTO monthly_reports (month, status) VALUES (?, 'draft') ON DUPLICATE KEY UPDATE month = month`, [month]);
     const rep = await dbQuery<AnyRow>(conn, 'SELECT * FROM monthly_reports WHERE month = ? FOR UPDATE', [month]);
     if (rep[0]?.status === 'final') throw conflict('MONTH_FINAL', `Bulan ${month} sudah final.`);

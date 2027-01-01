@@ -41,7 +41,18 @@ export type RowDiff = {
   status: 'new' | 'changed' | 'unchanged';
   existing: AnyRow | null;
   changedFields: string[];
+  financeOnly?: boolean;
 };
+
+const FINANCE_ONLY_FIELDS = new Set([
+  'status_raw', 'status_class', 'est_commission', 'est_commission_standard', 'est_commission_ads', 'est_bonus',
+  'commission_standard', 'commission_ads', 'total_income', 'settlement_time_ms', 'settlement_raw',
+]);
+function isFinanceOnlyUpdate(existing: AnyRow, row: ParsedOrder, changedFields: string[]): boolean {
+  if (!changedFields.every((field) => FINANCE_ONLY_FIELDS.has(field))) return false;
+  const reportStatuses = ['paid', 'pending', 'review'];
+  return reportStatuses.includes(String(existing.status_class)) && reportStatuses.includes(row.statusClass);
+}
 
 export type VerifiedImpact = { id: number; hostId: string; hostName: string; startMs: number };
 
@@ -134,10 +145,12 @@ async function analyze(
     ? await dbQuery<AnyRow>(conn, 'SELECT * FROM orders WHERE order_id IN (?)', [orderIds])
     : [];
   const existingMap = new Map<string, AnyRow>();
-  const existingLiveByOrder = new Map<string, string>();
+  const existingByOrder = new Map<string, AnyRow[]>();
   for (const e of existingRows) {
     existingMap.set(`${e.order_id}::${e.sku_id}`, e);
-    if (e.content_type === 'LIVE') existingLiveByOrder.set(String(e.order_id), String(e.sku_id));
+    const list = existingByOrder.get(String(e.order_id)) ?? [];
+    list.push(e);
+    existingByOrder.set(String(e.order_id), list);
   }
 
   const verifiedSessions = await dbQuery<AnyRow>(
@@ -154,16 +167,21 @@ async function analyze(
   for (const row of parsed.rows) {
     const key = `${row.orderId}::${row.skuId}`;
     const existing = existingMap.get(key) ?? null;
-    const existingLiveSku = row.contentType === 'LIVE' ? existingLiveByOrder.get(row.orderId) : undefined;
-    if (existingLiveSku && existingLiveSku !== row.skuId) {
-      issues.push({
-        rowNumber: row.rowNumber,
-        code: 'MULTIPLE_LIVE_SKU',
-        severity: 'error',
-        message: `ID pesanan sudah tersimpan sebagai LIVE dengan SKU ${existingLiveSku}; SKU ${row.skuId} akan membuat pesanan ganda. Impor operasional dihentikan.`,
-      });
-    }
     if (!existing) {
+      // A new SKU line for an existing order is allowed only when it matches the order's known studio and time.
+      const conflict = (existingByOrder.get(row.orderId) ?? []).find(
+        (e) => (e.studio_id !== null && e.studio_id !== studio.id) || Number(e.order_time_ms) !== row.orderTimeMs,
+      );
+      if (conflict) {
+        issues.push({
+          rowNumber: row.rowNumber,
+          code: 'ORDER_IDENTITY_CHANGED',
+          severity: 'error',
+          message: 'Pesanan ini sudah dikenal dengan studio atau waktu berbeda. Perubahan dihentikan untuk tinjauan admin.',
+        });
+        diffs.push({ row, status: 'unchanged', existing: conflict, changedFields: [] });
+        continue;
+      }
       diffs.push({ row, status: 'new', existing: null, changedFields: [] });
       if (row.contentType === 'LIVE') {
         const v = verifiedSessions.find((s) => Number(s.startMs) <= row.orderTimeMs && row.orderTimeMs < Number(s.endMs));
@@ -194,8 +212,9 @@ async function analyze(
     const changedFields: string[] = COMPARE_FIELDS.filter((f) => !looseEqual(existing[f], dbRow[f]));
     if (studioUnassigned) changedFields.push('studio_id');
     if (changedFields.length > 0) {
-      diffs.push({ row, status: 'changed', existing, changedFields });
-      if (row.contentType === 'LIVE' || existing.content_type === 'LIVE') {
+      const financeOnly = !studioUnassigned && isFinanceOnlyUpdate(existing, row, changedFields);
+      diffs.push({ row, status: 'changed', existing, changedFields, financeOnly });
+      if (!financeOnly && (row.contentType === 'LIVE' || existing.content_type === 'LIVE')) {
         const v = verifiedSessions.find((s) => Number(s.startMs) <= row.orderTimeMs && row.orderTimeMs < Number(s.endMs));
         if (v) affectedVerified.set(Number(v.id), { id: Number(v.id), hostId: v.hostId, hostName: v.hostName, startMs: Number(v.startMs) });
       }
@@ -208,11 +227,19 @@ async function analyze(
   const changedCount = diffs.filter((d) => d.status === 'changed').length;
   const unchangedCount = diffs.filter((d) => d.status === 'unchanged').length;
 
-  // Block imports touching finalized months for any new or changed row.
+  // Final months lock events dated in them. A payment/settlement update on an existing old order
+  // belongs to the open settlement month, so the old order month is not locked for that case.
   const { monthOf } = await import('@/lib/time');
   for (const d of diffs) {
     if (d.status !== 'new' && d.status !== 'changed') continue;
-    changedMonths.add(monthOf(d.row.orderTimeMs));
+    const orderMonth = monthOf(d.row.orderTimeMs);
+    const settlementMonth = d.row.settlementTimeMs === null ? null : monthOf(d.row.settlementTimeMs);
+    const oldSettlementMonth = d.status === 'changed' && d.existing?.settlement_time_ms !== null && d.existing?.settlement_time_ms !== undefined
+      ? monthOf(Number(d.existing.settlement_time_ms))
+      : null;
+    if (d.status === 'new' || !d.financeOnly || !settlementMonth) changedMonths.add(orderMonth);
+    if (settlementMonth) changedMonths.add(settlementMonth);
+    if (oldSettlementMonth) changedMonths.add(oldSettlementMonth);
   }
   if (changedMonths.size > 0) {
     const finals = await dbQuery<AnyRow>(conn, `SELECT month FROM monthly_reports WHERE status = 'final' AND month IN (?)`, [[...changedMonths]]);
@@ -228,7 +255,7 @@ async function analyze(
 
   // Verified sessions already linked to changed rows must also be invalidated.
   for (const d of diffs) {
-    if (d.status === 'unchanged' || d.row.contentType !== 'LIVE') continue;
+    if (d.status === 'unchanged' || d.financeOnly || d.row.contentType !== 'LIVE') continue;
     if (d.existing?.session_id) {
       const v = verifiedSessions.find((s) => Number(s.id) === Number(d.existing!.session_id));
       if (v) affectedVerified.set(Number(v.id), { id: Number(v.id), hostId: v.hostId, hostName: v.hostName, startMs: Number(v.startMs) });
@@ -363,7 +390,7 @@ export async function commitImport(
     for (const d of touchedRows) {
       const r = d.row;
       if (d.existing && d.existing.content_type === 'LIVE' && r.contentType !== 'LIVE') clearedLive.push(d);
-      if (r.contentType === 'LIVE') {
+      if (r.contentType === 'LIVE' && !d.financeOnly) {
         touchedLive = true;
         liveMin = Math.min(liveMin, r.orderTimeMs);
         liveMax = Math.max(liveMax, r.orderTimeMs);

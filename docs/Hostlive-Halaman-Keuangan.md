@@ -5,7 +5,15 @@
 **Periode contoh** — Desember 2026 · Semua studio · Rupiah  
 **Sumber** — `Laporan keuangan bulanan Desember 2026.xlsx`, lembar `Desember`  
 **Pengguna** — Admin Hostlive  
-**Revisi 24 Desember 2026** — Spesifikasi pergantian bulan dan tutup buku lintas modul.
+**Revisi 24 Desember 2026** — Spesifikasi pergantian bulan dan tutup buku lintas modul.  
+**Revisi 29 Desember 2026** — Logika keuangan terbaru menggantikan rumus contoh lama di bawah:
+- **Komisi cair bulanan** = penghasilan akhir order `paid` dengan tanggal settlement TikTok di bulan itu, mencakup LIVE, Video, dan Showcase, termasuk order dari bulan sebelumnya. Rincian per studio menurut jenis konten.
+- **Komisi pending** = estimasi/potensi order `pending` per studio dan jenis konten, dikelompokkan menurut bulan order dan umur; bukan aset.
+- **Laba bulanan** = komisi cair − biaya penarikan yang diterima − operasional dibayar. Pokok penarikan, pembelian aset, dan prive bukan beban.
+- **Kas bank** = saldo awal + pencairan diterima net − operasional dibayar ± mutasi bank lain.
+- **Aset** = kas bank + saldo TikTok tersedia + dana sedang ditransfer + aset tetap + sampel milik Hostlive. Estimasi total menambahkan komisi pending.
+- **Saldo awal TikTok** dikunci sekali per studio; order pending lama tetap terbawa sesuai bulan ordernya.
+- **Revisi 30 Desember 2026 — perombakan halaman Keuangan**: lima tab baru: **Laba Rugi** (A. Pendapatan komisi cair per studio, B. Komisi pending per studio sebagai info, C. Biaya Operasional per kategori, Total Laba Bersih), **Pencairan** (dengan bukti screenshot), **Operasional** (pengeluaran dan mutasi bank lain), **Aset** (tetap), dan **Buku Kas** (saldo awal, mutasi, saldo berjalan per rekening/gabungan). Rekonsiliasi Bank belum disertakan. Data transaksi keuangan lama dibersihkan dan seluruh aturan penutupan berbasis Ringkasan/Neraca lama tidak berlaku.
 
 **Panduan cepat** — [Pergantian bulan](#5-pergantian-bulan-dan-tutup-buku) · [Finalisasi](#6-prosedur-finalisasi-untuk-admin) · [Pesanan lama](#7-pesanan-lama-yang-berubah-setelah-tutup-buku) · [Koreksi periode final](#8-membuka-kembali-bulan-yang-salah)
 

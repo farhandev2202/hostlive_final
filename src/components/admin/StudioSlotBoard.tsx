@@ -80,7 +80,7 @@ export function StudioSlotBoard({ studios, sessions, date, todayDate, now, loadi
         <span className="num fw-semibold text-body">{fmtWibDate(wibToEpoch(date, 0), { weekday: true, year: true })}</span>
         <span>{occupiedCount} sesi tercatat</span>
         {isToday ? <span className="fw-semibold text-primary">{liveCount} sedang live</span> : null}
-        <span className="ms-auto">{loading ? 'Memuat…' : 'Pilih sesi untuk melihat detail'}</span>
+        <span className="ms-auto">{loading ? 'Memuat…' : 'Klik sesi untuk edit, koreksi, atau hapus'}</span>
       </div>
 
       <div className="d-flex flex-wrap gap-3 border-bottom px-3 py-2 small text-muted" aria-label="Arti warna papan slot">

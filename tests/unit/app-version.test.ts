@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { APP_VERSION, isNewerVersion } from '@/lib/app-version';
 
 describe('perbandingan versi aplikasi', () => {
-  it('memakai versi 1.0.0 sebagai versi awal', () => {
-    expect(APP_VERSION).toBe('1.0.0');
+  it('memakai versi package.json sebagai versi awal', () => {
+    expect(APP_VERSION).toBe('1.0.1');
   });
 
   it('mendeteksi rilis yang lebih baru', () => {

@@ -207,29 +207,6 @@ export async function createStudio(admin: SessionUser, input: CreateStudioInput,
   });
 }
 
-export async function updateStudioAccess(admin: SessionUser, studioId: string, hostIds: string[], now: number) {
-  return withTransaction(async (conn) => {
-    const studioRows = await dbQuery<AnyRow>(conn, 'SELECT id, name FROM studios WHERE id = ? FOR UPDATE', [studioId]);
-    if (!studioRows[0]) throw notFound('Studio tidak ditemukan.');
-    const valid = await validateHostIds(conn, hostIds);
-    const before = await dbQuery<AnyRow>(conn, 'SELECT user_id AS userId FROM studio_hosts WHERE studio_id = ?', [studioId]);
-    await dbExecute(conn, 'DELETE FROM studio_hosts WHERE studio_id = ?', [studioId]);
-    for (const userId of valid) {
-      await dbExecute(conn, 'INSERT INTO studio_hosts (studio_id, user_id) VALUES (?, ?)', [studioId, userId]);
-    }
-    await writeAudit(
-      conn,
-      admin,
-      'settings.studio_access',
-      'studio',
-      studioId,
-      { before: before.map((b) => b.userId), after: valid },
-      now,
-    );
-    return { id: studioId, hostIds: valid };
-  });
-}
-
 export async function createUser(admin: SessionUser, input: CreateUserInput, now: number) {
   const name = input.name.trim();
   const username = input.username.trim().toLowerCase();

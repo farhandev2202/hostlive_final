@@ -12,6 +12,17 @@ export type AppUpdateInfo = {
   error: string | null;
 };
 
+export type AppUpdateJob = {
+  status: 'running' | 'success' | 'failed';
+  phase: string;
+  message: string;
+  fromVersion: string;
+  toVersion: string;
+  startedAt: number;
+  finishedAt: number | null;
+  logPath: string | null;
+};
+
 const CACHE_MS = 10 * 60 * 1000;
 let cache: { at: number; data: AppUpdateInfo } | null = null;
 

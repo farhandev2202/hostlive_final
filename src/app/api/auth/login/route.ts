@@ -44,10 +44,11 @@ export async function POST(req: Request) {
       now,
     ]);
     const res = NextResponse.json({ ok: true, data: { user } }, { headers: { 'Cache-Control': 'no-store' } });
+    const https = req.headers.get('x-forwarded-proto') === 'https' || new URL(req.url).protocol === 'https:';
     res.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
+      secure: https,
       path: '/',
       maxAge: Math.floor(SESSION_TTL_MS / 1000),
     });

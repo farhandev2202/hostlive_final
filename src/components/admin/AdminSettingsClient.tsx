@@ -48,6 +48,7 @@ const ACTION_LABEL: Record<string, string> = {
   'session.viewers': 'Isi viewers',
   'session.continue': 'Lanjut sesi',
   'session.correct': 'Koreksi sesi',
+  'session.delete': 'Hapus sesi',
   'session.create_missed': 'Tambah sesi terlewat',
   'session.verify': 'Verifikasi sesi',
   'session.unverify': 'Batalkan verifikasi',

@@ -649,7 +649,7 @@ export function AdminStudioClient() {
         <span>Pesanan belum terhubung tidak dibagi otomatis. <Link href="/admin/pesanan" className="fw-semibold">Buka daftar pesanan</Link></span>
       </div>
 
-      <SessionDetailDrawer sessionId={sessionId} onClose={closeSession} onChanged={refreshAll} settings={settings} />
+      <SessionDetailDrawer sessionId={sessionId} onClose={closeSession} onChanged={refreshAll} onDeleted={(message) => setNotice(message)} settings={settings} />
       <AddMissedSessionModal
         open={missedOpen}
         onClose={() => setMissedOpen(false)}

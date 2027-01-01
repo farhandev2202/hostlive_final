@@ -62,15 +62,16 @@ describe('TikTok parser validation on crafted workbooks', () => {
     expect(result.issues.some((i) => i.code === 'MISSING_HEADER' && i.message.includes('GMV'))).toBe(true);
   });
 
-  it('stops an import with one order ID carrying two LIVE SKUs (U22)', async () => {
+  it('allows one order ID carrying two LIVE SKU lines (U22)', async () => {
     const wb = makeXlsx([
       TEST_HEADERS,
       orderRow({ 'ID pesanan': '111', 'ID SKU': 'A1' }),
       orderRow({ 'ID pesanan': '111', 'ID SKU': 'A2' }),
     ]);
     const result = await parseTikTokWorkbook(wb);
-    expect(result.hasErrors).toBe(true);
-    expect(result.issues.some((i) => i.code === 'MULTIPLE_LIVE_SKU' && i.rowNumber === 3)).toBe(true);
+    expect(result.hasErrors).toBe(false);
+    expect(result.rows).toHaveLength(2);
+    expect(result.issues.some((i) => i.code === 'MULTIPLE_LIVE_SKU')).toBe(false);
   });
 
   it('rejects invalid date, invalid nominal and empty GMV', async () => {

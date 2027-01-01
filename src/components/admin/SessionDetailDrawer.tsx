@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Clock3, Eye, History, ShieldCheck, UserRound } from '@/components/shared/icons';
+import { AlertTriangle, CheckCircle2, Clock3, Eye, History, ShieldCheck, Trash2, UserRound } from '@/components/shared/icons';
 import { api, errorMessage } from '@/lib/api-client';
 import { Alert, Modal, Spinner } from '@/components/shared/ui';
 import { formatRupiah } from '@/lib/money';
@@ -102,11 +102,13 @@ export function SessionDetailDrawer({
   sessionId,
   onClose,
   onChanged,
+  onDeleted,
   settings,
 }: {
   sessionId: number | null;
   onClose: () => void;
   onChanged: () => void;
+  onDeleted?: (message: string) => void;
   settings: AdminSettings | null;
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -114,6 +116,8 @@ export function SessionDetailDrawer({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [studioId, setStudioId] = useState('');
   const [hostId, setHostId] = useState('');
@@ -160,9 +164,13 @@ export function SessionDetailDrawer({
       setDetail(null);
       setNotice(null);
       setPreview(null);
+      setDeleteOpen(false);
+      setDeleteError(null);
       return;
     }
     setNotice(null);
+    setDeleteOpen(false);
+    setDeleteError(null);
     void load(sessionId);
   }, [sessionId, load]);
 
@@ -250,6 +258,24 @@ export function SessionDetailDrawer({
     }
   }
 
+  async function confirmDelete() {
+    if (!detail) return;
+    const id = detail.session.id;
+    setBusy('delete');
+    setDeleteError(null);
+    try {
+      await api(`/api/admin/sessions/${id}`, { method: 'DELETE' });
+      setDeleteOpen(false);
+      onDeleted?.(`Sesi #${id} dihapus.`);
+      onChanged();
+      onClose();
+    } catch (err) {
+      setDeleteError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function adminEndBackup(backupId: number) {
     setBackupError(null);
     if (!backupReason.trim()) {
@@ -283,6 +309,7 @@ export function SessionDetailDrawer({
   const session = detail?.session;
 
   return (
+    <>
     <Modal
       open={sessionId !== null}
       onClose={onClose}
@@ -293,7 +320,18 @@ export function SessionDetailDrawer({
         session ? (
           <div className="d-flex w-100 flex-wrap align-items-center justify-content-between gap-2">
             <span className="small text-muted">Versi sesi {session.version}{detail?.monthFinal ? ' · bulan final' : ''}</span>
-            <button type="button" onClick={onClose} className="btn btn-light">Tutup</button>
+            <div className="d-flex gap-2">
+              <button
+                type="button"
+                onClick={() => { setDeleteOpen(true); setDeleteError(null); }}
+                disabled={busy !== null || detail?.monthFinal}
+                className="btn btn-outline-danger btn-sm"
+                title={detail?.monthFinal ? 'Bulan final: buka kembali di Laporan sebelum menghapus.' : undefined}
+              >
+                <Trash2 /> Hapus sesi
+              </button>
+              <button type="button" onClick={onClose} className="btn btn-light">Tutup</button>
+            </div>
           </div>
         ) : null
       }
@@ -592,5 +630,28 @@ export function SessionDetailDrawer({
         </div>
       ) : null}
     </Modal>
+    <Modal
+      open={deleteOpen && detail !== null}
+      onClose={() => { if (busy !== 'delete') { setDeleteOpen(false); setDeleteError(null); } }}
+      title="Hapus sesi ini?"
+      description={session ? `${session.studioName} · ${session.hostName} · ${fmtWibDateTime(session.actualStartMs, true)}` : undefined}
+      size="sm"
+      footer={
+        <>
+          <button type="button" className="btn btn-light" onClick={() => { setDeleteOpen(false); setDeleteError(null); }} disabled={busy === 'delete'}>Batal</button>
+          <button type="button" className="btn btn-danger" onClick={() => void confirmDelete()} disabled={busy !== null}>
+            {busy === 'delete' ? <Spinner /> : <Trash2 />} Ya, Hapus Sesi
+          </button>
+        </>
+      }
+    >
+      {deleteError ? <div className="mb-3"><Alert tone="error">{deleteError}</Alert></div> : null}
+      <p className="small mb-0">
+        Sesi akan dihapus permanen.
+        {detail && detail.backups.length > 0 ? ` ${detail.backups.length} sesi backup di dalamnya ikut dihapus.` : ''}
+        {' '}Order yang terhubung ke sesi ini akan dilepas dan masuk antrean tinjauan. Tindakan ini tercatat di log audit.
+      </p>
+    </Modal>
+    </>
   );
 }

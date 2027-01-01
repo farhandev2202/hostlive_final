@@ -240,10 +240,25 @@ export function AdminReportClient() {
   const exportHref = `/api/reports/export?month=${encodeURIComponent(month)}&studioId=${encodeURIComponent(studioId)}&hostId=${encodeURIComponent(hostId)}`;
   const dailyModalRow = dailyDate && view ? view.daily.find((d) => d.date === dailyDate) ?? null : null;
   const activeDays = view ? view.daily.filter((d) => d.sessions > 0 || d.durationMs > 0 || d.gmv > 0 || d.closing > 0) : [];
+  const tabPrint = TABS.find((t) => t.id === tab)?.label ?? 'Ringkasan';
+  const printTitle = tab === 'ringkasan' ? 'Ringkasan Laporan' : `Laporan ${tabPrint}`;
+  const studioPrint = studioId === 'all' ? 'Semua Studio' : settings.data?.studios.find((s) => s.id === studioId)?.name ?? studioId;
+  const hostPrint = hostId === 'all' ? 'Semua Host' : settings.data?.users.find((u) => u.id === hostId)?.name ?? hostId;
 
   return (
     <div>
-      <div className="app-page-header">
+      <div className="print-only print-report-header">
+        <div className="print-report-top">
+          <div>
+            <div className="print-report-brand">HOSTLIVE</div>
+            <div className="print-report-company">Operasional Studio Live</div>
+          </div>
+          <div className="print-report-right">{monthLabel}</div>
+        </div>
+        <h1 className="print-report-title">{printTitle}</h1>
+        <p className="print-report-meta">Periode {monthLabel} · Studio: {studioPrint} · Host: {hostPrint} · Status: {isFinal ? 'Final' : 'Draf'}</p>
+      </div>
+      <div className="app-page-header print-hidden">
         <div>
           <h1 className="app-page-title">Laporan</h1>
           <p className="mb-0 small text-muted">Pantau hasil penjualan dan evaluasi performa live streaming.</p>
@@ -442,13 +457,13 @@ function RingkasanTab({ view, monthLabel, onOpenHost }: { view: ReportView; mont
 
       <div className="row g-3">
         <section className="col-xl-6">
-          <div className="card h-100">
+          <div className="card h-100 print-avoid-break">
             <div className="card-header"><h2 className="h6 fw-bold mb-1">Grafik GMV harian</h2><p className="small text-muted mb-0">{monthLabel}</p></div>
             <div className="card-body"><DailyGmvChart daily={view.daily} /></div>
           </div>
         </section>
         <section className="col-xl-6">
-          <div className="card h-100">
+          <div className="card h-100 print-avoid-break">
             <div className="card-header"><h2 className="h6 fw-bold mb-1">Perbandingan studio</h2><p className="small text-muted mb-0">GMV harian per studio</p></div>
             <div className="card-body"><StudioCompareChart daily={view.daily} studioDaily={view.studioDaily} studios={studioNames} /></div>
           </div>
@@ -485,7 +500,7 @@ function RingkasanTab({ view, monthLabel, onOpenHost }: { view: ReportView; mont
 
 function IndicatorCard({ label, value }: { label: string; value: string }) {
   return (
-    <div className="card h-100">
+    <div className="card h-100 print-avoid-break">
       <div className="card-body">
         <p className="small fw-medium text-muted mb-1">{label}</p>
         <p className="num fw-bold mb-0" style={{ fontSize: 24 }}>{value}</p>
@@ -511,7 +526,7 @@ function PerformaHostTab({ view, onOpenHost }: { view: ReportView; onOpenHost: (
     <section className="card overflow-hidden">
       <div className="card-header">
         <h2 className="h6 fw-bold mb-1">Performa host</h2>
-        <p className="small text-muted mb-0">Klik nama host untuk membuka detail.</p>
+        <p className="small text-muted mb-0 print-hidden">Klik nama host untuk membuka detail.</p>
       </div>
       {view.hosts.length === 0 ? (
         <p className="px-4 py-5 mb-0 text-center small text-muted">Belum ada data host.</p>
@@ -715,7 +730,7 @@ function ProdukPerHostTab({ view }: { view: ReportView }) {
     <section className="card overflow-hidden">
       <div className="card-header">
         <h2 className="h6 fw-bold mb-1">Produk per Host</h2>
-        <p className="small text-muted mb-0">Pilih host untuk melihat produk yang terjual.</p>
+        <p className="small text-muted mb-0 print-hidden">Pilih host untuk melihat produk yang terjual.</p>
       </div>
       <div className="d-flex flex-wrap gap-2 border-bottom bg-body-tertiary px-3 py-2 print-hidden" role="group" aria-label="Pilih host">
         {list.map((g) => (
@@ -754,7 +769,7 @@ function ProdukPerHostTab({ view }: { view: ReportView }) {
         </table>
       </div>
       {selected.rows.length > LIMIT ? (
-        <div className="d-flex justify-content-center border-top px-3 py-3">
+        <div className="d-flex justify-content-center border-top px-3 py-3 print-hidden">
           <button type="button" className="btn btn-light btn-sm" onClick={() => setShowAllFor(showAll ? null : selected.hostId)}>
             {showAll ? `Tampilkan ${LIMIT} teratas` : `Tampilkan semua (${selected.rows.length} produk)`}
           </button>
@@ -769,7 +784,7 @@ function RekapHarianTab({ days, onPick }: { days: DailyRow[]; onPick: (date: str
     <section className="card overflow-hidden">
       <div className="card-header">
         <h2 className="h6 fw-bold mb-1">Rekap harian</h2>
-        <p className="small text-muted mb-0">Klik tanggal untuk melihat rincian seluruh host.</p>
+        <p className="small text-muted mb-0 print-hidden">Klik tanggal untuk melihat rincian seluruh host.</p>
       </div>
       {days.length === 0 ? (
         <p className="px-4 py-5 mb-0 text-center small text-muted">Belum ada aktivitas pada periode ini.</p>

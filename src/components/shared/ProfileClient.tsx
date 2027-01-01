@@ -12,7 +12,7 @@ export function ProfileClient({ user }: { user: SessionUser }) {
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
   const [message, setMessage] = useState('');
-  const [photo, setPhoto] = useState(Date.now());
+  const [photo, setPhoto] = useState(0);
   const [avatarError, setAvatarError] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 

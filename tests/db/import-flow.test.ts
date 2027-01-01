@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { dbQuery, getPool, resetPool } from '@/lib/db';
+import { dbExecute, dbQuery, getPool, resetPool } from '@/lib/db';
 import { setupTestDb, resetAndSeed, USERS, T } from './helpers';
 import { startSession, stopSession, submitViewers, startBackup } from '@/modules/live/live-service';
 import { commitImport, listImports, previewImport } from '@/modules/imports/import-service';
@@ -139,20 +139,21 @@ describe('Excel import and attribution', () => {
     expect(Number(orders[1].session_id)).toBe(main.id);
   });
 
-  it('U22: a file with two LIVE SKUs for one order ID stops before commit', async () => {
+  it('U22: a file with two LIVE SKU lines for one order ID imports both lines', async () => {
     const file = makeXlsx([
       TEST_HEADERS,
-      orderRow({ 'ID pesanan': 'BAD1', 'ID SKU': 'S1', 'Tanggal pesanan': '10/12/2026 08:30:00' }),
-      orderRow({ 'ID pesanan': 'BAD1', 'ID SKU': 'S2', 'Tanggal pesanan': '10/12/2026 08:31:00' }),
+      orderRow({ 'ID pesanan': 'MULTI1', 'ID SKU': 'S1', 'Tanggal pesanan': '10/12/2026 08:30:00', GMV: '100.000' }),
+      orderRow({ 'ID pesanan': 'MULTI1', 'ID SKU': 'S2', 'Tanggal pesanan': '10/12/2026 08:30:00', GMV: '150.000' }),
     ]);
-    const preview = await previewImport(file, 'dup.xlsx', 'st_furniture', T('2026-12-10', 12, 0));
-    expect(preview.blocking).toBe(true);
-    expect(preview.issues.some((i) => i.code === 'MULTIPLE_LIVE_SKU')).toBe(true);
-    await expect(commitImport(RISA, file, 'dup.xlsx', 'st_furniture', false, T('2026-12-10', 12, 0))).rejects.toMatchObject({ code: 'IMPORT_INVALID' });
-    const count = await dbQuery<{ c: number }>(getPool(), 'SELECT COUNT(*) AS c FROM orders');
-    const batches = await dbQuery<{ c: number }>(getPool(), 'SELECT COUNT(*) AS c FROM import_batches');
-    expect(Number(count[0].c)).toBe(0);
-    expect(Number(batches[0].c)).toBe(0);
+    const preview = await previewImport(file, 'multi.xlsx', 'st_furniture', T('2026-12-10', 12, 0));
+    expect(preview.blocking).toBe(false);
+    expect(preview.newCount).toBe(2);
+    const res = await commitImport(RISA, file, 'multi.xlsx', 'st_furniture', false, T('2026-12-10', 12, 0));
+    expect(res.noop).toBe(false);
+    const rows = await dbQuery<{ order_id: string; sku_id: string; gmv: number }>(getPool(), 'SELECT order_id, sku_id, gmv FROM orders ORDER BY sku_id');
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.order_id)).toEqual(['MULTI1', 'MULTI1']);
+    expect(rows.reduce((sum, r) => sum + Number(r.gmv), 0)).toBe(250000);
   });
 
   it('blocks operational imports into a finalized month', async () => {
@@ -174,6 +175,42 @@ describe('Excel import and attribution', () => {
     expect(await listImports(50, '2026-11')).toEqual([]);
   });
 
+  it('mengizinkan order pending bulan final cair di bulan terbuka tanpa mengubah laporan bulan final', async () => {
+    const decFile = makeXlsx([TEST_HEADERS, orderRow({
+      'ID pesanan': 'LATE1', 'ID SKU': 'S1',
+      'Status penyelesaian pembayaran pesanan': 'Dalam proses',
+      'Total penghasilan akhir': '', 'Tanggal penyelesaian pembayaran komisi': '',
+      'Komisi standar': '2.000', 'Perkiraan acuan komisi': '2.000',
+    })]);
+    await commitImport(RISA, decFile, 'dec.xlsx', 'st_furniture', false, T('2026-12-11', 12, 0));
+    await dbExecute(getPool(), "UPDATE monthly_reports SET status = 'final' WHERE month = '2026-12'");
+
+    const janFile = makeXlsx([TEST_HEADERS, orderRow({
+      'ID pesanan': 'LATE1', 'ID SKU': 'S1',
+      'Status penyelesaian pembayaran pesanan': 'Sudah dibayar',
+      'Total penghasilan akhir': '2.500', 'Tanggal penyelesaian pembayaran komisi': '05/01/2027 10:00:00',
+      'Komisi standar': '2.000',
+    })]);
+    const preview = await previewImport(janFile, 'jan.xlsx', 'st_furniture', T('2027-01-06', 12, 0));
+    expect(preview.blocking).toBe(false);
+    expect(preview.changedCount).toBe(1);
+    const committed = await commitImport(RISA, janFile, 'jan.xlsx', 'st_furniture', false, T('2027-01-06', 12, 0));
+    expect(committed.noop).toBe(false);
+    const finance = (await getFinancePage('2027-01', T('2027-01-06', 12, 1))) as any;
+    expect(finance.commissions.settled).toMatchObject({ live: 2500, total: 2500 });
+    expect(finance.commissions.studios.find((s: any) => s.studioId === 'st_furniture').settled).toMatchObject({ live: 2500, total: 2500 });
+
+    const badFile = makeXlsx([TEST_HEADERS, orderRow({
+      'ID pesanan': 'LATE1', 'ID SKU': 'S1', GMV: '200.000',
+      'Status penyelesaian pembayaran pesanan': 'Sudah dibayar',
+      'Total penghasilan akhir': '2.500', 'Tanggal penyelesaian pembayaran komisi': '05/01/2027 10:00:00',
+      'Komisi standar': '2.000',
+    })]);
+    const badPreview = await previewImport(badFile, 'bad.xlsx', 'st_furniture', T('2027-01-06', 12, 0));
+    expect(badPreview.blocking).toBe(true);
+    expect(badPreview.issues.some((issue) => issue.code === 'MONTH_FINAL')).toBe(true);
+  });
+
   it('U18: paid commission with empty standard commission counts actual income once', async () => {
     const file = makeXlsx([
       TEST_HEADERS,
@@ -190,11 +227,12 @@ describe('Excel import and attribution', () => {
       }),
     ]);
     await commitImport(RISA, file, 'u18.xlsx', 'st_furniture', false, T('2026-12-11', 12, 0));
-    const finance = (await getFinancePage('2026-12', T('2026-12-11', 12, 1))) as {
-      orders: Array<{ orderId: string; totalIncome: number | null }>;
-      commissions: { total: number };
-    };
-    expect(finance.orders.find((o) => o.orderId === 'C19170')?.totalIncome).toBe(19170);
+    const finance = (await getFinancePage('2026-12', T('2026-12-11', 12, 1))) as { commissions: { total: number } };
+    const rows = await dbQuery<{ total_income: number | null; commission_standard: number | null; commission_ads: number | null }>(
+      getPool(),
+      "SELECT total_income, commission_standard, commission_ads FROM orders WHERE order_id = 'C19170' AND sku_id = 'S1'",
+    );
+    expect(rows[0]).toMatchObject({ total_income: 19170, commission_standard: null, commission_ads: 19170 });
     expect(finance.commissions.total).toBe(19170);
   });
 });

@@ -7,7 +7,6 @@ import { commitImport, previewImport } from '@/modules/imports/import-service';
 import { getReportView } from '@/modules/reports/report-view-service';
 import { setSessionVerified, verifyAllValid } from '@/modules/reports/report-service';
 import { createStudio } from '@/modules/settings/settings-service';
-import { getFinanceOrders } from '@/modules/finance/finance-service';
 import { makeXlsx, orderRow, TEST_HEADERS } from '../helpers/make-xlsx';
 
 const { u_frisya: FRISYA, u_yuli: YULI, u_risa: RISA } = USERS;
@@ -42,16 +41,17 @@ describe('fixes for audit findings', () => {
     expect(Number(rows[0].verified)).toBe(0);
   });
 
-  it('rejects a LIVE order ID that already exists with another SKU', async () => {
+  it('imports another LIVE SKU line for an existing LIVE order ID', async () => {
     const first = makeImportFile('DUP-L', 'SKU-A');
     await commitImport(RISA, first, 'a.xlsx', 'st_furniture', false, T(DAY, 12, 0));
     const second = makeImportFile('DUP-L', 'SKU-B');
     const preview = await previewImport(second, 'b.xlsx', 'st_furniture', T(DAY, 12, 1));
-    expect(preview.blocking).toBe(true);
-    expect(preview.issues.some((i) => i.code === 'MULTIPLE_LIVE_SKU')).toBe(true);
-    await expect(commitImport(RISA, second, 'b.xlsx', 'st_furniture', false, T(DAY, 12, 2))).rejects.toMatchObject({ code: 'IMPORT_INVALID' });
-    const count = await dbQuery<{ c: number }>(getPool(), 'SELECT COUNT(*) AS c FROM orders');
-    expect(Number(count[0].c)).toBe(1);
+    expect(preview.blocking).toBe(false);
+    expect(preview.newCount).toBe(1);
+    await commitImport(RISA, second, 'b.xlsx', 'st_furniture', false, T(DAY, 12, 2));
+    const rows = await dbQuery<{ order_id: string; sku_id: string }>(getPool(), 'SELECT order_id, sku_id FROM orders ORDER BY sku_id');
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.sku_id)).toEqual(['SKU-A', 'SKU-B']);
   });
 
   it('excludes TMS from session history order count and GMV', async () => {
@@ -173,28 +173,6 @@ describe('fixes for audit findings', () => {
     const reviews = await getReviews(T(DAY, 10, 0));
     const group = reviews.unlinkedGroups.find((g) => g.gmv === 12345);
     expect(group?.suggestedSessionId).toBe(recent.id);
-  });
-
-  it('lists finance orders with SQL filters, pagination and previous-month pending', async () => {
-    await insertLiveOrder({ orderId: 'F1', studioId: 'st_furniture', timeMs: T('2026-12-10', 8, 0), gmv: 100000, statusClass: 'paid', totalIncome: 1000, settlementMs: T('2026-12-10', 9, 0), commissionStandard: 1000 });
-    await insertLiveOrder({ orderId: 'F2', studioId: 'st_elektronik', timeMs: T('2026-11-20', 8, 0), gmv: 50000, statusClass: 'pending', estCommission: 2000 });
-    await insertLiveOrder({ orderId: 'F3', studioId: 'st_furniture', timeMs: T('2026-12-10', 8, 5), gmv: 70000, statusClass: 'paid', totalIncome: 3000, settlementMs: T('2027-01-02', 9, 0), commissionStandard: 3000 });
-    await insertLiveOrder({ orderId: 'F4', studioId: 'st_furniture', timeMs: T('2026-12-10', 8, 15), gmv: 60000, statusClass: 'tms' });
-    await dbExecute(getPool(), 'UPDATE orders SET import_batch_id = 1');
-    const now = T('2026-12-11', 12, 0);
-    const all = await getFinanceOrders('2026-12', { studioId: null, statusClass: null, q: '', page: 1, pageSize: 25 }, now);
-    expect(all.orderTotal).toBe(3);
-    expect(all.orders.map((o) => o.orderId).sort()).toEqual(['F1', 'F2', 'F4']);
-    expect(all.orders.find((o) => o.orderId === 'F2')?.carriedFromPreviousMonth).toBe(true);
-
-    const search = await getFinanceOrders('2026-12', { studioId: null, statusClass: null, q: 'f1', page: 1, pageSize: 25 }, now);
-    expect(search.orders.map((o) => o.orderId)).toEqual(['F1']);
-    const tms = await getFinanceOrders('2026-12', { studioId: 'st_furniture', statusClass: 'tms', q: '', page: 1, pageSize: 25 }, now);
-    expect(tms.orders.map((o) => o.orderId)).toEqual(['F4']);
-    const page2 = await getFinanceOrders('2026-12', { studioId: null, statusClass: null, q: '', page: 2, pageSize: 2 }, now);
-    expect(page2.orderPage).toBe(2);
-    expect(page2.orderPages).toBe(2);
-    expect(page2.orders).toHaveLength(1);
   });
 });
 

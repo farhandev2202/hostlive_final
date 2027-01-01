@@ -541,20 +541,193 @@ html[data-menu-size="hidden"]:not(.sidebar-enable) .main-nav {
   }
 }
 
+.print-only {
+  display: none !important;
+}
+
 @media print {
-  .topbar, .main-nav, .footer, .print-hidden, .modal-backdrop, .host-bottom-nav {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 12mm;
+  }
+  :root, html[data-bs-theme="dark"] {
+    --bs-body-color: #111 !important;
+    --bs-secondary-color: #333 !important;
+    --bs-body-bg: #fff !important;
+    --bs-secondary-bg: #fff !important;
+    --bs-tertiary-bg: #f3f5f7 !important;
+    --bs-border-color: #cfd4da !important;
+    --lk-body-color: #111 !important;
+    --lk-heading-color: #111 !important;
+    --lk-border-color: #cfd4da !important;
+    --lk-primary: #b23a0d !important;
+    --lk-success: #166534 !important;
+    --lk-warning: #92400e !important;
+    --lk-danger: #991b1b !important;
+  }
+  html, body {
+    background: #fff !important;
+    color: #111 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  body {
+    font-size: 10pt;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .topbar, .main-nav, .footer, .print-hidden, .modal-backdrop, .modal, .host-bottom-nav {
     display: none !important;
   }
-  body, .page-content, .container-fluid {
+  .print-only {
+    display: block !important;
+  }
+  .page-content, .page-content > .container-fluid, .container-fluid {
     background: #fff !important;
-    color: #000 !important;
+    color: #111 !important;
     margin: 0 !important;
     padding: 0 !important;
+    max-width: none !important;
+    width: auto !important;
+  }
+  .row {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
   }
   .card {
     box-shadow: none !important;
-    border: 1px solid #ccc !important;
+    border: 1px solid #cfd4da !important;
+    border-radius: 4px !important;
+    background: #fff !important;
+    break-inside: auto !important;
+    margin-bottom: 10px !important;
+  }
+  .card-header {
+    background: #f3f5f7 !important;
+    border-bottom: 1px solid #cfd4da !important;
+    padding: 7px 10px !important;
+    break-after: avoid;
+  }
+  .card-body {
+    padding: 10px 12px !important;
+  }
+  h1, h2, h3, h4, h5, h6, .text-body {
+    color: #111 !important;
+  }
+  p, .text-muted {
+    color: #333 !important;
+  }
+  .text-success, .text-danger, .text-warning, .text-primary {
+    color: #111 !important;
+  }
+  .bg-body-tertiary, .bg-warning-subtle, .bg-success-subtle, .bg-secondary-subtle, .bg-danger-subtle {
+    background: #fff !important;
+  }
+  a {
+    color: #111 !important;
+    text-decoration: none !important;
+  }
+  .table-responsive-wrap {
+    overflow: visible !important;
+    max-height: none !important;
+  }
+  .table {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: collapse !important;
+    margin-bottom: 0 !important;
+    font-size: 9pt !important;
+  }
+  .table th, .table td {
+    border: 1px solid #cfd4da !important;
+    padding: 4px 6px !important;
+    color: #111 !important;
+    background: transparent !important;
+    vertical-align: top !important;
+  }
+  .table thead {
+    display: table-header-group;
+  }
+  .table thead th {
+    background: #eef0f3 !important;
+    font-weight: 700 !important;
+  }
+  .table tr {
     break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .table tr.table-light, .table tfoot tr {
+    background: #f5f6f8 !important;
+  }
+  .badge {
+    border: 1px solid #9aa1aa !important;
+    border-radius: 3px !important;
+    background: #fff !important;
+    color: #111 !important;
+    font-weight: 600 !important;
+  }
+  .btn-link {
+    border: 0 !important;
+    padding: 0 !important;
+    color: #111 !important;
+    text-decoration: none !important;
+  }
+  .btn-link .avatar {
+    display: none !important;
+  }
+  .progress {
+    border: 1px solid #9aa1aa !important;
+    background: #fff !important;
+  }
+  .progress-bar {
+    background: #555 !important;
+  }
+  svg {
+    max-width: 100% !important;
+  }
+  .print-report-header {
+    margin: 0 0 12px !important;
+    padding-bottom: 9px !important;
+    border-bottom: 2px solid #1f2937 !important;
+  }
+  .print-report-top {
+    display: flex !important;
+    align-items: flex-start !important;
+    justify-content: space-between !important;
+    gap: 16px !important;
+  }
+  .print-report-brand {
+    font-size: 20px !important;
+    font-weight: 800 !important;
+    letter-spacing: .12em !important;
+    line-height: 1 !important;
+    color: #111 !important;
+  }
+  .print-report-company {
+    margin-top: 3px !important;
+    font-size: 8.5pt !important;
+    color: #444 !important;
+  }
+  .print-report-title {
+    margin: 10px 0 2px !important;
+    font-size: 16pt !important;
+    font-weight: 700 !important;
+    line-height: 1.2 !important;
+    color: #111 !important;
+  }
+  .print-report-meta {
+    margin: 0 !important;
+    font-size: 9pt !important;
+    color: #333 !important;
+  }
+  .print-report-right {
+    text-align: right !important;
+    font-size: 9pt !important;
+    color: #333 !important;
+  }
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }
 

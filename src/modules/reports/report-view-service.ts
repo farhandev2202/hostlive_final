@@ -148,7 +148,7 @@ export async function buildReportView(
   const userName = (id: string) => users.find((u) => u.id === id)?.name ?? id;
 
   // ---- completeness & finalization status (whole month, independent of tab filters) ----
-  const [unlinkedRows, openRows, unverifiedRows, conflictRows, reportRows, targets] = await Promise.all([
+  const [unlinkedRows, openRows, unverifiedRows, unfinishedBackupRows, conflictRows, reportRows, targets] = await Promise.all([
     dbQuery<AnyRow>(
       conn,
       `SELECT COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders
@@ -172,6 +172,13 @@ export async function buildReportView(
     ),
     dbQuery<AnyRow>(
       conn,
+      `SELECT COUNT(*) AS cnt FROM live_sessions
+        WHERE type = 'backup' AND status IN ('running','awaiting_viewers')
+          AND actual_start_ms < ? AND (actual_end_ms IS NULL OR actual_end_ms > ?)`,
+      [range.endMs, range.startMs],
+    ),
+    dbQuery<AnyRow>(
+      conn,
       `SELECT COUNT(*) AS cnt FROM orders o JOIN live_sessions s ON s.id = o.session_id
         WHERE o.attribution_method = 'manual'
           AND (o.order_time_ms < s.actual_start_ms OR (s.actual_end_ms IS NOT NULL AND o.order_time_ms >= s.actual_end_ms) OR NOT (o.studio_id <=> s.studio_id))
@@ -187,9 +194,11 @@ export async function buildReportView(
   const awaitingViewers = Number(openRows.find((r) => r.status === 'awaiting_viewers')?.cnt ?? 0);
   const openSessions = runningSessions + awaitingViewers;
   const unverifiedSessions = Number(unverifiedRows[0]?.cnt ?? 0);
+  const unfinishedBackups = Number(unfinishedBackupRows[0]?.cnt ?? 0);
   const manualConflicts = Number(conflictRows[0]?.cnt ?? 0);
   const finalBlockers: string[] = [];
   if (openSessions > 0) finalBlockers.push(`${openSessions} sesi belum selesai.`);
+  if (unfinishedBackups > 0) finalBlockers.push(`${unfinishedBackups} sesi backup belum selesai.`);
   if (unverifiedSessions > 0) finalBlockers.push(`${unverifiedSessions} sesi selesai belum diverifikasi.`);
   if (unlinkedOrders > 0) finalBlockers.push(`${unlinkedOrders} pesanan LIVE belum terhubung (${unlinkedGmv}).`);
   if (manualConflicts > 0) finalBlockers.push(`${manualConflicts} penetapan manual di luar rentang sesi.`);

@@ -5,6 +5,7 @@ import { DAY_MS, MINUTE_MS, wibParts, wibToEpoch, minutesToHhmm, fmtWibTime, fmt
 import { formatRupiah } from '@/lib/money';
 import { resolveSlot, type SlotDecision, type SlotPolicy } from './slot-engine';
 import { computeDurations } from './duration-engine';
+import { lockMonths } from '@/modules/reports/report-service';
 import type { SessionUser } from '@/lib/auth';
 
 type AnyRow = Record<string, any>;
@@ -403,6 +404,7 @@ export async function stopSession(user: SessionUser, sessionId: number, now: num
     if (session.status !== 'running') throw conflict('SESSION_NOT_RUNNING', 'Sesi ini tidak sedang berjalan.');
 
     if (session.type === 'backup') {
+      await lockMonths(conn, [monthOf(Number(session.actualStartMs)), monthOf(now)]);
       await dbExecute(conn, `UPDATE live_sessions SET actual_end_ms = ?, status = 'done', version = version + 1, updated_at = ? WHERE id = ?`, [now, now, sessionId]);
       await writeAudit(conn, user, 'backup.stop', 'session', String(sessionId), { parentSessionId: session.parentSessionId, at: now });
       return getSessionDto(conn, sessionId);
@@ -605,6 +607,12 @@ export async function endBackup(admin: SessionUser, backupId: number, endMs: num
     );
     if (overlapping[0]) throw conflict('BACKUP_OVERLAP', 'Rentang backup bertabrakan dengan backup selesai lain di sesi ini.');
 
+    await lockMonths(conn, [
+      monthOf(Number(backup.actualStartMs)),
+      monthOf(effectiveEnd),
+      monthOf(Number(parent.actualStartMs)),
+      monthOf(parentEnd),
+    ]);
     await dbExecute(conn, `UPDATE live_sessions SET actual_end_ms = ?, status = 'done', version = version + 1, updated_at = ? WHERE id = ?`, [effectiveEnd, now, backupId]);
     await dbExecute(
       conn,
@@ -666,7 +674,7 @@ export async function getAdminMonitoring(user: SessionUser, now: number): Promis
   const dayEnd = dayStart + DAY_MS;
   const staffCountRows = await dbQuery<AnyRow>(
     pool,
-    `SELECT s.studio_id AS studioId, COUNT(*) AS cnt, COALESCE(SUM(o.gmv), 0) AS gmv
+    `SELECT s.studio_id AS studioId, COUNT(DISTINCT o.order_id) AS cnt, COALESCE(SUM(o.gmv), 0) AS gmv
        FROM orders o JOIN live_sessions s ON s.id = o.session_id
       WHERE o.content_type = 'LIVE' AND o.status_class <> 'tms' AND o.order_time_ms >= ? AND o.order_time_ms < ? AND s.status = 'done'
       GROUP BY s.studio_id`,
@@ -674,7 +682,7 @@ export async function getAdminMonitoring(user: SessionUser, now: number): Promis
   );
   const tmsRows = await dbQuery<AnyRow>(
     pool,
-    `SELECT s.studio_id AS studioId, COUNT(*) AS cnt, COALESCE(SUM(o.gmv), 0) AS gmv
+    `SELECT s.studio_id AS studioId, COUNT(DISTINCT o.order_id) AS cnt, COALESCE(SUM(o.gmv), 0) AS gmv
        FROM orders o JOIN live_sessions s ON s.id = o.session_id
       WHERE o.content_type = 'LIVE' AND o.status_class = 'tms' AND o.order_time_ms >= ? AND o.order_time_ms < ? AND s.status = 'done'
       GROUP BY s.studio_id`,
@@ -682,7 +690,7 @@ export async function getAdminMonitoring(user: SessionUser, now: number): Promis
   );
   const unlinkedRows = await dbQuery<AnyRow>(
     pool,
-    `SELECT studio_id AS studioId, COUNT(*) AS cnt, COALESCE(SUM(gmv), 0) AS gmv
+    `SELECT studio_id AS studioId, COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv
        FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND session_id IS NULL AND order_time_ms >= ? AND order_time_ms < ? AND studio_id IS NOT NULL
       GROUP BY studio_id`,
     [dayStart, dayEnd],
@@ -861,14 +869,14 @@ export async function getSessionDetail(sessionId: number, now: number) {
   );
   const byHost = await dbQuery<AnyRow>(
     pool,
-    `SELECT o.actual_host_id AS hostId, COALESCE(u.name, 'Belum terhubung') AS hostName, COUNT(*) AS cnt, COALESCE(SUM(o.gmv), 0) AS gmv
+    `SELECT o.actual_host_id AS hostId, COALESCE(u.name, 'Belum terhubung') AS hostName, COUNT(DISTINCT o.order_id) AS cnt, COALESCE(SUM(o.gmv), 0) AS gmv
        FROM orders o LEFT JOIN users u ON u.id = o.actual_host_id
       WHERE o.session_id = ? AND o.status_class <> 'tms' GROUP BY o.actual_host_id, u.name ORDER BY gmv DESC`,
     [sessionId],
   );
   const tmsSum = await dbQuery<AnyRow>(
     pool,
-    `SELECT COUNT(*) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders WHERE session_id = ? AND status_class = 'tms'`,
+    `SELECT COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders WHERE session_id = ? AND status_class = 'tms'`,
     [sessionId],
   );
   const unlinked = await dbQuery<AnyRow>(
@@ -974,6 +982,7 @@ export async function getReviews(now: number) {
     const first = bucket.orders[0];
     const last = bucket.orders[bucket.orders.length - 1];
     const gmv = bucket.orders.reduce((sum, o) => sum + Number(o.gmv), 0);
+    const orderCount = new Set(bucket.orders.map((o) => o.orderId)).size;
     const fromMs = Number(first.orderTimeMs);
     const toMs = Number(last.orderTimeMs);
     const sId = bucket.studioId === 'none' ? null : bucket.studioId;
@@ -996,15 +1005,15 @@ export async function getReviews(now: number) {
     if (coveringOpen) {
       cause = 'PENDING_SESSION';
       severity = 'temporary';
-      message = `${studioName(sId)} · ${range} · ${bucket.orders.length} pesanan ${formatRupiah(gmv)} menunggu sesi ${coveringOpen.hostName} selesai.`;
+      message = `${studioName(sId)} · ${range} · ${orderCount} pesanan ${formatRupiah(gmv)} menunggu sesi ${coveringOpen.hostName} selesai.`;
     } else if (covering.length > 1) {
       cause = 'AMBIGUOUS';
-      message = `${studioName(sId)} · ${range} · ${bucket.orders.length} pesanan ${formatRupiah(gmv)} cocok dengan >1 sesi.`;
+      message = `${studioName(sId)} · ${range} · ${orderCount} pesanan ${formatRupiah(gmv)} cocok dengan >1 sesi.`;
     } else if (suggested) {
       const start = Number(suggested.startMs);
-      message = `${studioName(sId)} · ${range} · ${bucket.orders.length} pesanan ${formatRupiah(gmv)} belum terhubung. Sesi ${suggested.hostName} mulai ${fmtWibTime(start)}.`;
+      message = `${studioName(sId)} · ${range} · ${orderCount} pesanan ${formatRupiah(gmv)} belum terhubung. Sesi ${suggested.hostName} mulai ${fmtWibTime(start)}.`;
     } else {
-      message = `${studioName(sId)} · ${range} · ${bucket.orders.length} pesanan ${formatRupiah(gmv)} belum terhubung · belum ada sesi.`;
+      message = `${studioName(sId)} · ${range} · ${orderCount} pesanan ${formatRupiah(gmv)} belum terhubung · belum ada sesi.`;
     }
     unlinkedGroups.push({
       id: key,
@@ -1014,7 +1023,7 @@ export async function getReviews(now: number) {
       studioName: studioName(sId),
       fromMs,
       toMs,
-      count: bucket.orders.length,
+      count: orderCount,
       gmv,
       message,
       suggestedSessionId: suggested ? Number(suggested.id) : null,

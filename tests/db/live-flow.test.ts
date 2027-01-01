@@ -12,7 +12,7 @@ import {
   getHostHome,
   getReviews,
 } from '@/modules/live/live-service';
-import { previewCorrection, applyCorrection, createMissedSession } from '@/modules/live/correction-service';
+import { previewCorrection, applyCorrection, createMissedSession, deleteSession } from '@/modules/live/correction-service';
 import { reattributeRange } from '@/modules/orders/attribution-service';
 import { getHostSessions } from '@/modules/live/host-history-service';
 
@@ -290,6 +290,41 @@ describe('live sessions against MySQL', () => {
     expect(detail.duration.effectiveMainMs).toBe(40 * 60000);
     const audits = await dbQuery<{ c: number }>(getPool(), "SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'backup.admin_end'");
     expect(Number(audits[0].c)).toBe(1);
+  });
+
+  it('admin deletes a session with its backups and unlinks its orders', async () => {
+    const main = await startSession(FRISYA, { studioId: 'st_furniture', type: 'fulltime' }, T(DAY, 10, 0));
+    const backup = await startBackup(RISA, main.id, T(DAY, 10, 10));
+    await insertLiveOrder({ orderId: 'DEL-1', studioId: 'st_furniture', timeMs: T(DAY, 10, 15), gmv: 100000, statusClass: 'paid' });
+    await stopSession(RISA, backup.id, T(DAY, 10, 20));
+    await stopSession(FRISYA, main.id, T(DAY, 11, 0));
+    await submitViewers(FRISYA, main.id, 5, T(DAY, 11, 0));
+    const before = await dbQuery<{ session_id: number; actual_host_id: string }>(getPool(), "SELECT session_id, actual_host_id FROM orders WHERE order_id = 'DEL-1'");
+    expect(Number(before[0].session_id)).toBe(main.id);
+    expect(before[0].actual_host_id).toBe('u_risa');
+
+    const res = await deleteSession(RISA, main.id, T(DAY, 11, 5));
+    expect(res).toMatchObject({ id: main.id, backupsDeleted: 1, unlinkedOrderLines: 1 });
+    expect(res.deletedIds.sort((a, b) => a - b)).toEqual([main.id, backup.id].sort((a, b) => a - b));
+    const sessions = await dbQuery<{ c: number }>(getPool(), 'SELECT COUNT(*) AS c FROM live_sessions');
+    expect(Number(sessions[0].c)).toBe(0);
+    const order = await dbQuery<{ session_id: number | null; actual_host_id: string | null; attribution_method: string | null; attribution_reason: string | null }>(
+      getPool(),
+      "SELECT session_id, actual_host_id, attribution_method, attribution_reason FROM orders WHERE order_id = 'DEL-1'",
+    );
+    expect(order[0]).toMatchObject({ session_id: null, actual_host_id: null, attribution_method: null, attribution_reason: 'NO_SESSION' });
+    const audits = await dbQuery<{ c: number }>(getPool(), "SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'session.delete'");
+    expect(Number(audits[0].c)).toBe(1);
+  });
+
+  it('blocks deleting a session in a finalized month', async () => {
+    const s = await startSession(FRISYA, { studioId: 'st_furniture', type: 'fulltime' }, T(DAY, 10, 0));
+    await stopSession(FRISYA, s.id, T(DAY, 11, 0));
+    await submitViewers(FRISYA, s.id, 5, T(DAY, 11, 0));
+    await dbExecute(getPool(), "INSERT INTO monthly_reports (month, status) VALUES ('2026-12', 'final')");
+    await expect(deleteSession(RISA, s.id, T(DAY, 12, 0))).rejects.toMatchObject({ code: 'MONTH_FINAL' });
+    const rows = await dbQuery<{ c: number }>(getPool(), 'SELECT COUNT(*) AS c FROM live_sessions');
+    expect(Number(rows[0].c)).toBe(1);
   });
 
   it('reviews group unlinked LIVE orders and suggest the nearest session', async () => {

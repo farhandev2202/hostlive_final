@@ -300,7 +300,7 @@ export function AdminOrdersClient() {
                 {orders.data.orders.map((o) => (
                   <tr key={`${o.orderId}-${o.skuId}`}>
                     <td className="text-nowrap">
-                      <span className="num small">{fmtWibDateTime(o.orderTimeMs)}</span>
+                      <span className="num small">{fmtWibDateTime(o.orderTimeMs, true)}</span>
                       <span className="d-block small text-muted">{o.studioName ?? '—'}</span>
                     </td>
                     <td style={{ maxWidth: 280 }}>
@@ -660,7 +660,7 @@ function AssignModal({
       open={order !== null}
       onClose={() => (busy ? undefined : onClose())}
       title="Tetapkan pesanan ke sesi"
-      description={order ? `${order.productName || 'Pesanan'} · ${formatRupiah(order.gmv)} · ${fmtWibDateTime(order.orderTimeMs)}` : undefined}
+      description={order ? `${order.productName || 'Pesanan'} · ${formatRupiah(order.gmv)} · ${fmtWibDateTime(order.orderTimeMs, true)}` : undefined}
       footer={
         <>
           <button type="button" className="btn btn-light" onClick={onClose} disabled={busy}>Batal</button>
@@ -675,7 +675,7 @@ function AssignModal({
         {error ? <Alert tone="error">{error}</Alert> : null}
         <div className="rounded border bg-body-tertiary p-3 small text-muted">
           <p className="mb-1"><span className="fw-semibold text-body">{order?.productName || 'Produk'}</span> · {order?.shopName || '—'}</p>
-          <p className="mb-0">Studio {studioName} · {fmtWibDateTime(order?.orderTimeMs ?? 0)} · pilih sesi selesai belum terverifikasi yang mencakup waktu pesanan.</p>
+          <p className="mb-0">Studio {studioName} · {fmtWibDateTime(order?.orderTimeMs ?? 0, true)} · pilih sesi selesai belum terverifikasi yang mencakup waktu pesanan.</p>
         </div>
         <div>
           <span className="form-label fw-semibold">Sesi tujuan ({date})</span>

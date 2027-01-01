@@ -69,8 +69,8 @@ export function fmtWibDate(ms: number, opts: { weekday?: boolean; year?: boolean
   return opts.weekday ? `${DAYS_ID[p.weekday]}, ${base}` : base;
 }
 
-export function fmtWibDateTime(ms: number): string {
-  return `${fmtWibDate(ms, { year: true })} ${fmtWibTime(ms)}`;
+export function fmtWibDateTime(ms: number, withSeconds = false): string {
+  return `${fmtWibDate(ms, { year: true })} ${fmtWibTime(ms, withSeconds)}`;
 }
 
 export function fmtDuration(ms: number): string {

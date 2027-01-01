@@ -634,7 +634,7 @@ try {
   }, null, { timeout: 15000 });
   ok('finance: withdrawal created and marked received (net Rp195.000)');
 
-  await page.getByRole('button', { name: 'Ringkasan', exact: true }).click();
+  await page.getByRole('button', { name: 'Neraca', exact: true }).click();
   await page.getByRole('button', { name: 'Cocokkan mutasi' }).click();
   {
     const dlg = await dialog(page);
@@ -644,8 +644,8 @@ try {
   await page.getByText('Selisih Rp0').waitFor({ timeout: 10000 });
   await page.getByText('Rp1.145.000').first().waitFor();
   assert.equal(await page.getByText('Data perlu dilengkapi sebelum tutup buku.').count(), 0, 'no finance issues should remain');
-  await page.getByText('Rp95.000').first().waitFor();
-  ok('finance summary balanced: bank Rp1.145.000, profit Rp95.000, no open issues');
+  await page.getByText('-Rp101.000').first().waitFor();
+  ok('finance summary balanced: bank Rp1.145.000, profit -Rp101.000, no open issues');
   await page.screenshot({ path: `${SHOTS}/e2e-03-finance-ready.png`, fullPage: true });
 
   // ------------------------------------------------------------ Current month cannot be finalized until it ends

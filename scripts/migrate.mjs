@@ -38,5 +38,12 @@ const [assetColumns] = await conn.query('SHOW COLUMNS FROM finance_assets');
 if (!assetColumns.some((column) => column.Field === 'supplier_id')) {
   await conn.query('ALTER TABLE finance_assets ADD COLUMN supplier_id BIGINT UNSIGNED NULL, ADD KEY idx_fin_asset_supplier (supplier_id), ADD CONSTRAINT fk_fin_asset_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(id)');
 }
+const [withdrawalColumns] = await conn.query('SHOW COLUMNS FROM finance_withdrawals');
+if (!withdrawalColumns.some((column) => column.Field === 'failed_at')) {
+  await conn.query('ALTER TABLE finance_withdrawals ADD COLUMN failed_at BIGINT NULL AFTER received_at');
+}
+for (const [name, definition] of [['proof_mime', 'VARCHAR(32) NULL'], ['proof_data', 'MEDIUMBLOB NULL'], ['proof_uploaded_at', 'BIGINT NULL']]) {
+  if (!withdrawalColumns.some((column) => column.Field === name)) await conn.query(`ALTER TABLE finance_withdrawals ADD COLUMN ${name} ${definition} AFTER failed_at`);
+}
 console.log(`schema applied to ${dbName}`);
 await conn.end();

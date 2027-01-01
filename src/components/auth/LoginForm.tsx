@@ -11,6 +11,7 @@ export function LoginForm() {
   const router = useRouter();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -107,15 +108,28 @@ export function LoginForm() {
                   <input
                     id="password"
                     name="password"
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
                     className="form-control"
+                    style={{ paddingRight: '2.75rem' }}
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     aria-invalid={error ? true : undefined}
                     required
                   />
+                  <button
+                    type="button"
+                    className="btn btn-link p-0 position-absolute top-50 end-0 translate-middle-y me-3 text-muted"
+                    style={{ zIndex: 2 }}
+                    onClick={() => setShowPassword((visible) => !visible)}
+                    aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    aria-controls="password"
+                    aria-pressed={showPassword}
+                    title={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                  >
+                    <i className={`bx ${showPassword ? 'bx-hide' : 'bx-show'}`} aria-hidden="true" />
+                  </button>
                 </div>
               </div>
               <button type="submit" disabled={busy} className="btn btn-primary btn-lg w-100 login-submit">

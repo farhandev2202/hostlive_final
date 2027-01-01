@@ -9,10 +9,6 @@ export type DurationBreakdown = {
   byHost: Array<{ hostId: string; hostName?: string; mainMs: number; backupMs: number; totalMs: number }>;
 };
 
-export function intervalsOverlap(a: Interval, b: Interval): boolean {
-  return a.startMs < b.endMs && b.startMs < a.endMs;
-}
-
 /** Merge overlapping intervals so backup coverage is never subtracted twice. */
 export function mergeIntervals(intervals: Interval[]): Interval[] {
   const sorted = intervals.filter((i) => i.endMs > i.startMs).sort((a, b) => a.startMs - b.startMs);

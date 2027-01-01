@@ -1,6 +1,17 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const envPath = path.join(root, '.env.local');
+if (fs.existsSync(envPath)) {
+  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+  }
+}
 
 const archive = 'hostlive_legacy_20261225';
 const target = 'hostlive_final';
@@ -101,6 +112,7 @@ try {
   report.financeOrdersImported = Number((await rows('SELECT COUNT(*) AS n FROM orders'))[0].n) - beforeOrders;
   report.targetsImported = Number((await rows('SELECT COUNT(*) AS n FROM host_targets'))[0].n) - beforeTargets;
   await conn.commit();
+  fs.mkdirSync('.hostlive-backups', { recursive: true });
   fs.writeFileSync('.hostlive-backups/legacy-import-report.json', JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {

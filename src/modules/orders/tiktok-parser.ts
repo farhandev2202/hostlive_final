@@ -169,7 +169,6 @@ export async function parseTikTokWorkbook(buffer: Buffer): Promise<ParseResult> 
   const get = (cells: string[], header: string): string => (cells[headerIndex.get(header) ?? -1] ?? '').trim();
   const parsed: ParsedOrder[] = [];
   const seenKeys = new Map<string, number>();
-  const liveOrderSku = new Map<string, { skuId: string; rowNumber: number }>();
   const summary: ParseSummary = { ...emptySummary, columns, totalRows: dataRows.length, byStatusClass: { paid: 0, pending: 0, review: 0, tms: 0 } };
 
   for (const row of dataRows) {
@@ -218,13 +217,6 @@ export async function parseTikTokWorkbook(buffer: Buffer): Promise<ParseResult> 
     const contentType = normalizeContentType(contentTypeRaw);
     if (contentType.length > 40) err('FIELD_TOO_LONG', 'Kolom "Jenis Konten" melebihi 40 karakter.');
     if (!contentTypeRaw) err('MISSING_CONTENT_TYPE', 'Jenis Konten kosong.');
-
-    if (contentType === 'LIVE' && orderId) {
-      const prev = liveOrderSku.get(orderId);
-      if (prev && prev.skuId !== skuId) {
-        err('MULTIPLE_LIVE_SKU', `Satu ID pesanan memiliki lebih dari satu SKU LIVE (baris ${prev.rowNumber} dan ${rowNumber}). Impor operasional dihentikan.`);
-      } else if (!prev) liveOrderSku.set(orderId, { skuId, rowNumber });
-    }
 
     const gmvRes = parseRupiah(get(c, 'GMV'));
     if (!gmvRes.ok) err('INVALID_GMV', 'Nominal GMV tidak valid.');

@@ -257,6 +257,9 @@ async function validateCandidate(
         errors.push({ code: 'BACKUP_OUTSIDE', message: `Rentang backup #${b.id} harus tetap berada di dalam sesi induk.` });
       }
     }
+    if ((cand.status !== 'running' || cand.actualEndMs !== null) && backups.some((b) => b.status === 'running' || b.endMs === null)) {
+      errors.push({ code: 'BACKUP_ACTIVE', message: 'Hentikan backup yang masih berjalan sebelum mengakhiri sesi utama.' });
+    }
   }
 
   if (cand.type === 'per_session' && cand.slotStartMinute !== null) {
@@ -423,7 +426,7 @@ export async function previewCorrection(sessionId: number, patch: CorrectionPatc
 
 function throwCorrectionError(errors: ValidationError[]): never {
   const first = errors[0];
-  const status = first.code === 'MONTH_FINAL' || first.code === 'HOST_OVERLAP' || first.code === 'STUDIO_OVERLAP' || first.code === 'SLOT_TAKEN' || first.code === 'BACKUP_OUTSIDE' ? 409 : 400;
+  const status = first.code === 'MONTH_FINAL' || first.code === 'HOST_OVERLAP' || first.code === 'STUDIO_OVERLAP' || first.code === 'SLOT_TAKEN' || first.code === 'BACKUP_OUTSIDE' || first.code === 'BACKUP_ACTIVE' ? 409 : 400;
   throw new AppError(status, first.code, first.message, { errors });
 }
 
@@ -702,6 +705,77 @@ export async function assignOrderManual(admin: SessionUser, input: AssignOrderIn
     );
     await writeAudit(conn, admin, 'order.assign_manual', 'order', `${input.orderId}:${input.skuId}`, { sessionId: input.sessionId, actualHostId: performerId, reason }, now);
     return { orderId: input.orderId, skuId: input.skuId, sessionId: input.sessionId, actualHostId: performerId, method: 'manual' };
+  });
+}
+
+export async function deleteSession(admin: SessionUser, sessionId: number, now: number) {
+  return withTransaction(async (conn) => {
+    const rows = await dbQuery<AnyRow>(conn, 'SELECT * FROM live_sessions WHERE id = ? FOR UPDATE', [sessionId]);
+    const session = rows[0];
+    if (!session) throw notFound('Sesi tidak ditemukan.');
+    const children = await dbQuery<AnyRow>(conn, 'SELECT * FROM live_sessions WHERE parent_session_id = ? FOR UPDATE', [sessionId]);
+    const all = [session, ...children];
+    const ids = all.map((s) => Number(s.id));
+    const months = new Set<string>();
+    for (const s of all) {
+      months.add(String(s.business_date).slice(0, 7));
+      months.add(monthOf(Number(s.actual_start_ms)));
+      if (s.actual_end_ms !== null) months.add(monthOf(Number(s.actual_end_ms)));
+    }
+    await lockMonths(conn, [...months]);
+
+    const linkedOrders = await dbQuery<AnyRow>(conn, 'SELECT order_id AS orderId FROM orders WHERE session_id IN (?) FOR UPDATE', [ids]);
+    await dbExecute(
+      conn,
+      `UPDATE orders SET session_id = NULL, actual_host_id = NULL, attribution_method = NULL, attribution_reason = NULL,
+              attributed_at = NULL, updated_at = ? WHERE session_id IN (?)`,
+      [now, ids],
+    );
+    await dbExecute(conn, 'DELETE FROM session_corrections WHERE session_id IN (?)', [ids]);
+    if (children.length > 0) {
+      await dbExecute(conn, 'DELETE FROM live_sessions WHERE id IN (?)', [children.map((c) => Number(c.id))]);
+    }
+    await dbExecute(conn, 'DELETE FROM live_sessions WHERE id = ?', [sessionId]);
+    await writeAudit(
+      conn,
+      admin,
+      'session.delete',
+      'session',
+      String(sessionId),
+      {
+        deletedIds: ids,
+        backupsDeleted: children.length,
+        linkedOrderLines: linkedOrders.length,
+        session: {
+          id: Number(session.id),
+          studioId: session.studio_id,
+          hostId: session.host_id,
+          type: session.type,
+          parentSessionId: session.parent_session_id === null ? null : Number(session.parent_session_id),
+          businessDate: session.business_date,
+          slotStartMinute: session.slot_start_minute === null ? null : Number(session.slot_start_minute),
+          actualStartMs: Number(session.actual_start_ms),
+          actualEndMs: session.actual_end_ms === null ? null : Number(session.actual_end_ms),
+          status: session.status,
+          viewers: session.viewers === null ? null : Number(session.viewers),
+          verified: Boolean(session.verified),
+          source: session.source,
+          note: session.note,
+        },
+      },
+      now,
+    );
+    const spans = new Map<string, { min: number; max: number }>();
+    for (const s of all) {
+      const cur = spans.get(s.studio_id) ?? { min: Number(s.actual_start_ms), max: Number(s.actual_end_ms ?? now) };
+      cur.min = Math.min(cur.min, Number(s.actual_start_ms));
+      cur.max = Math.max(cur.max, Number(s.actual_end_ms ?? now));
+      spans.set(s.studio_id, cur);
+    }
+    for (const [studioId, span] of spans) {
+      await reattributeRange(conn, studioId, span.min, span.max, now);
+    }
+    return { id: sessionId, deletedIds: ids, backupsDeleted: children.length, unlinkedOrderLines: linkedOrders.length };
   });
 }
 

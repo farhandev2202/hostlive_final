@@ -6,7 +6,7 @@ import { getHostSessions } from '@/modules/live/host-history-service';
 import { continueSession, startBackup, startSession, stopSession, submitViewers } from '@/modules/live/live-service';
 import { commitImport } from '@/modules/imports/import-service';
 import { getHostReportDetail, getReportView } from '@/modules/reports/report-view-service';
-import { createStudio, getSettingsData, updateStudioAccess, updateUser } from '@/modules/settings/settings-service';
+import { createStudio, getSettingsData, updateStudio, updateUser } from '@/modules/settings/settings-service';
 import { makeXlsx, orderRow, TEST_HEADERS } from '../helpers/make-xlsx';
 import { resetAndSeed, setupTestDb, T, USERS, insertLiveOrder } from './helpers';
 
@@ -26,7 +26,7 @@ afterAll(async () => {
 describe('audit fixes', () => {
   it('rejects Lanjut Sesi when studio access was revoked mid-session', async () => {
     const s = await startSession(FRISYA, { studioId: 'st_furniture', type: 'per_session' }, T(DAY, 8, 7));
-    await updateStudioAccess(RISA, 'st_furniture', ['u_yuli', 'u_risa'], T(DAY, 8, 10));
+    await updateStudio(RISA, 'st_furniture', { hostIds: ['u_yuli', 'u_risa'] }, T(DAY, 8, 10));
     await expect(continueSession(FRISYA, s.id, 5, T(DAY, 9, 0))).rejects.toMatchObject({ code: 'FORBIDDEN' });
     const rows = await dbQuery<{ c: number }>(getPool(), 'SELECT COUNT(*) AS c FROM live_sessions WHERE host_id = ?', [FRISYA.id]);
     expect(Number(rows[0].c)).toBe(1);

@@ -126,7 +126,7 @@ describe('data supplier & sample', () => {
     const supplierId = Number(supplier.id);
     const sample = await createSupplierSample(admin, supplierId, { name: 'Kipas', bookValue: 100000, ownership: 'owned' }, now);
     const sampleId = Number(sample.id);
-    await dbExecute(getPool(), "INSERT INTO monthly_reports (month, status) VALUES ('2026-12', 'final')");
+    await dbExecute(getPool(), "INSERT INTO monthly_reports (month, status) VALUES ('2026-12', 'final') ON DUPLICATE KEY UPDATE status = 'final'");
 
     await expect(createSupplierSample(admin, supplierId, { name: 'Baru', bookValue: 50000, ownership: 'owned' }, now)).rejects.toMatchObject({ code: 'MONTH_FINAL' });
     await expect(updateSupplierSample(admin, supplierId, sampleId, { name: 'Ubah', bookValue: 50000, ownership: 'owned' }, now)).rejects.toMatchObject({ code: 'MONTH_FINAL' });

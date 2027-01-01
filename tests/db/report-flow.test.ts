@@ -102,14 +102,12 @@ describe('reports, verification and finalization', () => {
     const entry = hist.entries.find((e) => e.id === s.id);
     expect(entry).toMatchObject({ ownGmv: 100000, ownOrders: 1, ownTmsGmv: 100000, ownTmsOrders: 2 });
 
-    const finance = (await getFinancePage('2026-12', T(day, 9, 9))) as {
-      orders: Array<{ orderId: string; statusClass: string; gmv: number; totalIncome: number | null }>;
-      commissions: { total: number };
-    };
-    const tmsOrders = finance.orders.filter((o) => o.statusClass === 'tms');
+    const finance = (await getFinancePage('2026-12', T(day, 9, 9))) as { commissions: { total: number } };
+    const tmsOrders = await dbQuery<{ gmv: number }>(getPool(), "SELECT gmv FROM orders WHERE status_class = 'tms'");
     expect(tmsOrders).toHaveLength(2);
-    expect(tmsOrders.reduce((sum, o) => sum + o.gmv, 0)).toBe(100000);
-    expect(finance.orders.find((o) => o.orderId === 'PAID-1')?.totalIncome).toBe(3000);
+    expect(tmsOrders.reduce((sum, o) => sum + Number(o.gmv), 0)).toBe(100000);
+    const paidOrder = await dbQuery<{ total_income: number }>(getPool(), "SELECT total_income FROM orders WHERE order_id = 'PAID-1'");
+    expect(paidOrder[0]?.total_income).toBe(3000);
     expect(finance.commissions.total).toBe(3000);
   });
 
