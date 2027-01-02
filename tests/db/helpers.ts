@@ -1,10 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import mysql from 'mysql2/promise';
 import { dbExecute, getPool, resetPool } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth';
+import { ensureSchema } from '../../db/schema-migrate.mjs';
 
-export const TEST_DB = process.env.TEST_DB_NAME || 'hostlive_final_test';
+export const TEST_DB = 'hostlive_final_test';
 process.env.DB_NAME = TEST_DB;
 
 const TABLES = [
@@ -42,23 +41,7 @@ export async function setupTestDb(): Promise<void> {
   });
   await conn.query(`CREATE DATABASE IF NOT EXISTS \`${TEST_DB}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`);
   await conn.query(`USE \`${TEST_DB}\``);
-  const schema = fs.readFileSync(path.resolve(process.cwd(), 'db/schema.sql'), 'utf8');
-  await conn.query(schema);
-  const [columns] = await conn.query<any[]>('SHOW COLUMNS FROM orders');
-  for (const name of ['est_commission_standard', 'est_commission_ads', 'est_bonus']) {
-    if (!columns.some((column: any) => column.Field === name)) await conn.query(`ALTER TABLE orders ADD COLUMN ${name} BIGINT NULL`);
-  }
-  const [assetColumns] = await conn.query<any[]>('SHOW COLUMNS FROM finance_assets');
-  if (!assetColumns.some((column: any) => column.Field === 'supplier_id')) {
-    await conn.query('ALTER TABLE finance_assets ADD COLUMN supplier_id BIGINT UNSIGNED NULL, ADD KEY idx_fin_asset_supplier (supplier_id), ADD CONSTRAINT fk_fin_asset_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(id)');
-  }
-  const [withdrawalColumns] = await conn.query<any[]>('SHOW COLUMNS FROM finance_withdrawals');
-  if (!withdrawalColumns.some((column: any) => column.Field === 'failed_at')) {
-    await conn.query('ALTER TABLE finance_withdrawals ADD COLUMN failed_at BIGINT NULL AFTER received_at');
-  }
-  for (const [name, definition] of [['proof_mime', 'VARCHAR(32) NULL'], ['proof_data', 'MEDIUMBLOB NULL'], ['proof_uploaded_at', 'BIGINT NULL']]) {
-    if (!withdrawalColumns.some((column: any) => column.Field === name)) await conn.query(`ALTER TABLE finance_withdrawals ADD COLUMN ${name} ${definition} AFTER failed_at`);
-  }
+  await ensureSchema(conn);
   await conn.end();
 }
 

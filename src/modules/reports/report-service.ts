@@ -124,7 +124,8 @@ export async function finalizeMonth(admin: SessionUser, month: string, now: numb
     if (finance.issues.length > 0) throw conflict('FINANCE_FINALIZE_BLOCKED', 'Keuangan belum dapat ditutup.', { blockers: finance.issues });
     const versionRows = await dbQuery<AnyRow>(conn, 'SELECT COALESCE(MAX(version), 0) AS version FROM finance_close_versions WHERE month = ?', [month]);
     const version = Number(versionRows[0].version) + 1;
-    const financeSnapshot = { ...finance, status: 'final', finalizedAt: now, version };
+    const { orders: _orders, ...financeForSnapshot } = finance;
+    const financeSnapshot = { ...financeForSnapshot, status: 'final', finalizedAt: now, version };
     await dbExecute(conn, 'INSERT INTO finance_close_versions (month, version, snapshot_json, finalized_at, finalized_by) VALUES (?, ?, ?, ?, ?)', [month, version, JSON.stringify(financeSnapshot), now, admin.id]);
     const reportSnapshot = { ...report, final: { ...report.final, status: 'final' as const, finalizedAt: now, finalizedBy: admin.id } };
     await dbExecute(

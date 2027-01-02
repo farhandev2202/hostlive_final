@@ -70,14 +70,17 @@ Semua akun memakai kata sandi yang diberikan lewat `SEED_PASSWORD` saat menjalan
 
 ```bash
 npm run typecheck      # tsc --noEmit
-npm run test:unit      # 36 tes: mesin slot, durasi/backup, parser XLSX (termasuk file contoh 545 baris), atribusi, rate limit login, batas unggahan
-npm run test:db        # 55 tes integrasi pada database terisolasi hostlive_final_test
+npm run test:unit      # tes unit + route-level HTTP: mesin slot, durasi/backup, parser XLSX, atribusi, rate limit login, batas unggahan, batas keamanan route API (401/403/400, header no-store, cookie)
+npm run test:db        # tes integrasi pada database terisolasi hostlive_final_test (butuh MySQL berjalan)
 npm run build
 node scripts/visual-check.mjs  # tangkapan layar browser (butuh server berjalan)
 node scripts/e2e-smoke.mjs     # dua akun bersamaan: host mulai → admin backup → stop → host selesai + viewers
+npm run e2e:full               # E2E lengkap via UI (butuh server + database ter-seed); set BASE_URL, DEMO_PASSWORD, CHROME_PATH, TMP_DIR bila perlu
 ```
 
-Cakupan tes integrasi antara lain: U01–U13, U15–U19, U21, U22, finalisasi/buka kembali bulan, persetujuan perubahan sesi terverifikasi, dan impor identik. Skrip browser memakai Chrome yang terpasang + `playwright-core`.
+Tes unit dan route berjalan tanpa database (auth, layanan, dan query di-mock). Tes integrasi membutuhkan MySQL; jika MySQL tidak berjalan, `npm run test:db` akan gagal koneksi. Skrip browser memakai Chrome yang terpasang + `playwright-core` (override path Chrome lewat `CHROME_PATH`).
+
+Cakupan tes integrasi antara lain: U01–U13, U15–U19, U21, U22, finalisasi/buka kembali bulan, persetujuan perubahan sesi terverifikasi, dan impor identik.
 
 ## Versi, rilis, dan pembaruan aplikasi
 

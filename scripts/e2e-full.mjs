@@ -1,18 +1,27 @@
 /**
  * Detailed browser E2E test (Playwright) for Hostlive.
- * Run against a freshly seeded database: node scripts/e2e-full.mjs
- * Env: BASE_URL (default http://localhost:3100), DEMO_PASSWORD (default hostlive2026).
+ * Run against a freshly seeded database: node scripts/e2e-full.mjs (or npm run e2e:full)
+ * Env: BASE_URL (default http://localhost:3100), DEMO_PASSWORD (default hostlive2026),
+ *      CHROME_PATH (default: installed Google Chrome for the current platform),
+ *      TMP_DIR (default: <os.tmpdir()>/hostlive-e2e).
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { chromium, request } from 'playwright-core';
 
 const BASE = process.env.BASE_URL || 'http://localhost:3100';
 const PASSWORD = process.env.DEMO_PASSWORD || 'hostlive2026';
-const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-const TMP = process.env.TMP_DIR || 'C:/Users/iMAC/AppData/Local/Temp/opencode';
+const DEFAULT_CHROME =
+  process.platform === 'win32'
+    ? 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+    : process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : '/usr/bin/google-chrome';
+const CHROME = process.env.CHROME_PATH || DEFAULT_CHROME;
+const TMP = process.env.TMP_DIR || path.join(os.tmpdir(), 'hostlive-e2e');
 const SHOTS = '.taste-skill/shots';
 fs.mkdirSync(SHOTS, { recursive: true });
 fs.mkdirSync(TMP, { recursive: true });
@@ -540,9 +549,10 @@ try {
 
   // ------------------------------------------------------------ Finance flows
   await page.goto('/admin/keuangan', { waitUntil: 'networkidle' });
-  await page.getByText('Kas Bank').waitFor({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Laba Rugi', exact: true }).waitFor({ timeout: 15000 });
   await page.screenshot({ path: `${SHOTS}/e2e-02-finance-start.png`, fullPage: true });
 
+  await page.getByRole('button', { name: 'Buku Kas', exact: true }).click();
   await page.getByRole('button', { name: 'Tambah rekening' }).click();
   {
     const dlg = await dialog(page);
@@ -552,22 +562,12 @@ try {
     await dlg.locator('input[name="openingBalance"]').fill('1000000');
     await saveFinanceModal(page, dlg);
   }
-  await page.getByText('Rekening E2E').first().waitFor();
-  ok('finance: create bank account');
-
-  await page.getByRole('button', { name: 'Komisi', exact: true }).click();
-  await page.getByText('Komisi TikTok').waitFor();
-  for (const st of settings.studios) {
-    await page.getByRole('button', { name: /Konfirmasi saldo/ }).click();
-    const dlg = await dialog(page);
-    await dlg.locator('select[name="studioId"]').selectOption(st.id);
-    await dlg.locator('input[name="openingMonth"]').fill(prevMonth);
-    await dlg.locator('input[name="pending"]').fill('0');
-    await dlg.locator('input[name="available"]').fill(st.id === studio.id ? '500000' : '0');
-    await dlg.locator('input[name="transferring"]').fill('0');
-    await saveFinanceModal(page, dlg);
-  }
-  ok('finance: confirm TikTok opening balance for all studios');
+  await page.locator('select[aria-label="Pilih rekening buku kas"] option', { hasText: 'Rekening E2E' }).waitFor({ state: 'attached' });
+  assert.match(
+    await page.locator('section.card', { hasText: 'Saldo awal, mutasi masuk dan keluar' }).innerText(),
+    /Saldo awal\s+Rp1\.000\.000/,
+  );
+  ok('finance: create bank account with opening balance Rp1.000.000');
 
   await page.getByRole('button', { name: 'Aset', exact: true }).click();
   await page.getByRole('button', { name: 'Tambah aset' }).click();
@@ -588,13 +588,16 @@ try {
   await page.getByRole('button', { name: 'Catat pengeluaran' }).click();
   {
     const dlg = await dialog(page);
-    await dlg.locator('input[name="category"]').fill('Listrik');
+    await dlg.locator('select[name="category"]').selectOption('Operasional');
     await dlg.locator('select[name="accountId"]').selectOption({ label: 'Rekening E2E' });
     await dlg.locator('input[name="amount"]').fill('100000');
     await dlg.locator('input[name="note"]').fill('Uji listrik');
     await saveFinanceModal(page, dlg);
   }
-  await page.locator('tr', { hasText: 'Listrik' }).waitFor();
+  await page.waitForFunction(() => {
+    const row = [...document.querySelectorAll('tr')].find((tr) => tr.innerText.includes('Uji listrik'));
+    return row && row.innerText.includes('Operasional') && row.innerText.includes('Rp100.000');
+  }, null, { timeout: 10000 });
   await page.getByRole('button', { name: 'Mutasi bank lain' }).click();
   {
     const dlg = await dialog(page);
@@ -608,10 +611,9 @@ try {
   ok('finance: expense and bank movement recorded');
 
   await page.getByRole('button', { name: 'Pencairan', exact: true }).click();
-  await page.getByRole('button', { name: 'Catat pengajuan' }).click();
+  await page.getByRole('button', { name: 'Catat Pencairan' }).click();
   {
     const dlg = await dialog(page);
-    await dlg.locator('input[name="reference"]').fill('WD-E2E-1');
     await dlg.locator('select[name="studioId"]').selectOption(studio.id);
     await dlg.locator('select[name="accountId"]').selectOption({ label: 'Rekening E2E · Bank Uji' });
     await dlg.locator('input[name="gross"]').fill('200000');
@@ -619,7 +621,7 @@ try {
     await dlg.locator('input[name="note"]').fill('uji pencairan');
     await saveFinanceModal(page, dlg);
   }
-  const wdRow = page.locator('tr', { hasText: 'WD-E2E-1' });
+  const wdRow = page.locator('tr', { hasText: 'Rp200.000' });
   await wdRow.waitFor();
   await wdRow.getByRole('button', { name: 'Ubah status' }).click();
   {
@@ -628,24 +630,40 @@ try {
     await dlg.locator('input[name="receivedAt"]').fill(wibDateTimeInput(Date.now()));
     await saveFinanceModal(page, dlg);
   }
-  await page.waitForFunction(() => {
-    const row = [...document.querySelectorAll('tr')].find((tr) => tr.innerText.includes('WD-E2E-1'));
-    return row && row.innerText.includes('received') && row.innerText.includes('Rp195.000');
-  }, null, { timeout: 15000 });
-  ok('finance: withdrawal created and marked received (net Rp195.000)');
+  await page.waitForFunction((name) => {
+    const row = [...document.querySelectorAll('tr')].find((tr) => tr.innerText.includes(name) && tr.innerText.includes('Rp200.000'));
+    return row && row.innerText.includes('Diterima') && row.innerText.includes('Rp195.000');
+  }, studioName, { timeout: 15000 });
+  ok('finance: withdrawal created and marked Diterima (net Rp195.000)');
 
-  await page.getByRole('button', { name: 'Neraca', exact: true }).click();
-  await page.getByRole('button', { name: 'Cocokkan mutasi' }).click();
+  await page.getByRole('button', { name: 'Laba Rugi', exact: true }).click();
   {
-    const dlg = await dialog(page);
-    assert.equal(await dlg.locator('input[name="statementBalance"]').inputValue(), '1145000');
-    await saveFinanceModal(page, dlg);
+    const card = page.locator('section.card', { hasText: 'A. Pendapatan' });
+    await card.waitFor({ timeout: 10000 });
+    const text = await card.innerText();
+    assert.match(text, new RegExp(`Komisi Cair ${studioName}\\s+Rp4\\.000`));
+    assert.match(text, new RegExp(`Komisi Pending ${studioName}\\s+Rp2\\.000`));
+    assert.match(text, /Biaya Operasional\s+Rp100\.000/);
+    assert.match(text, /Biaya Penarikan\s+Rp5\.000/);
+    assert.match(text, /Total Biaya Operasional\s+Rp105\.000/);
+    assert.match(text, /Total Rugi Bersih\s+-Rp101\.000/);
   }
-  await page.getByText('Selisih Rp0').waitFor({ timeout: 10000 });
-  await page.getByText('Rp1.145.000').first().waitFor();
-  assert.equal(await page.getByText('Data perlu dilengkapi sebelum tutup buku.').count(), 0, 'no finance issues should remain');
-  await page.getByText('-Rp101.000').first().waitFor();
-  ok('finance summary balanced: bank Rp1.145.000, profit -Rp101.000, no open issues');
+  ok('finance profit/loss: revenue Rp4.000, pending Rp2.000, expenses Rp105.000, net -Rp101.000');
+
+  await page.getByRole('button', { name: 'Buku Kas', exact: true }).click();
+  {
+    const card = page.locator('section.card', { hasText: 'Saldo awal, mutasi masuk dan keluar' });
+    await card.waitFor({ timeout: 10000 });
+    const text = await card.innerText();
+    assert.match(text, /Saldo awal\s+Rp1\.000\.000/);
+    assert.match(text, /Masuk\s+Rp245\.000/);
+    assert.match(text, /Keluar\s+Rp100\.000/);
+    assert.match(text, /Saldo akhir\s+Rp1\.145\.000/);
+    assert.ok(text.includes(`Pencairan komisi ${studioName}`));
+    assert.ok(text.includes('Operasional · Uji listrik'));
+    assert.ok(text.includes('Setoran modal · Modal E2E'));
+  }
+  ok('finance cash book: Rp1.000.000 opening + Rp245.000 in - Rp100.000 out = Rp1.145.000 closing');
   await page.screenshot({ path: `${SHOTS}/e2e-03-finance-ready.png`, fullPage: true });
 
   // ------------------------------------------------------------ Current month cannot be finalized until it ends
@@ -665,7 +683,7 @@ try {
   }
   ok('current month finalization is rejected until the month ends');
 
-  // ------------------------------------------------------------ Previous month: missed session, reconcile, verify, finalize, reopen, finalize
+  // ------------------------------------------------------------ Previous month: missed session, finance period, verify, finalize, reopen, finalize
   await page.goto('/admin/studio', { waitUntil: 'networkidle' });
   await page.getByRole('tab', { name: 'Monitoring' }).waitFor();
   await page.getByRole('button', { name: 'Tambah Sesi Terlewat', exact: true }).click();
@@ -691,7 +709,7 @@ try {
   ok('admin adds a missed session in the previous month');
 
   await page.goto('/admin/keuangan', { waitUntil: 'networkidle' });
-  await page.getByText('Kas Bank').waitFor({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Laba Rugi', exact: true }).waitFor({ timeout: 15000 });
   {
     const monthInput = page.locator('input[aria-label="Periode bulan"]').first();
     const respP = page.waitForResponse((r) => r.url().includes(`/api/finance?month=${prevMonth}`) && r.request().method() === 'GET' && r.ok());
@@ -699,15 +717,25 @@ try {
     await respP;
   }
   await page.getByText(new RegExp(prevMonthLabel)).first().waitFor();
-  await page.getByRole('button', { name: 'Cocokkan mutasi' }).click();
+  await page.waitForFunction((label) => {
+    const card = [...document.querySelectorAll('section.card')].find((el) => el.innerText.includes('A. Pendapatan'));
+    return Boolean(card && card.innerText.includes(label) && /Total Laba Bersih\s+Rp0/.test(card.innerText));
+  }, prevMonthLabel, { timeout: 10000 });
   {
-    const dlg = await dialog(page);
-    assert.equal(await dlg.locator('input[name="statementBalance"]').inputValue(), '1000000');
-    await saveFinanceModal(page, dlg);
+    const card = page.locator('section.card', { hasText: 'A. Pendapatan' });
+    assert.match(await card.innerText(), /Total Laba Bersih\s+Rp0/);
   }
-  await page.getByText('Selisih Rp0').waitFor({ timeout: 10000 });
-  assert.equal(await page.getByText('Data perlu dilengkapi sebelum tutup buku.').count(), 0, 'previous month finance should have no issues');
-  ok('previous month bank statement reconciled with no finance issues');
+  await page.getByRole('button', { name: 'Buku Kas', exact: true }).click();
+  {
+    await page.getByText('Belum ada mutasi kas bulan ini.').waitFor({ timeout: 10000 });
+    const card = page.locator('section.card', { hasText: 'Saldo awal, mutasi masuk dan keluar' });
+    const text = await card.innerText();
+    assert.match(text, /Saldo awal\s+Rp1\.000\.000/);
+    assert.match(text, /Saldo akhir\s+Rp1\.000\.000/);
+    assert.ok(text.includes('Belum ada mutasi kas bulan ini.'), 'previous month has no cash movements');
+    assert.ok(!text.includes('Modal E2E') && !text.includes('Uji listrik'), 'current-month cash entries are excluded');
+  }
+  ok('previous month finance shows Rp1.000.000 opening and closing with no current-month cash entries');
 
   const prevReportResp = page.waitForResponse((r) => r.url().includes(`/api/reports?month=${prevMonth}`) && r.request().method() === 'GET' && r.ok());
   await page.goto(`/admin/laporan?month=${prevMonth}`, { waitUntil: 'networkidle' });

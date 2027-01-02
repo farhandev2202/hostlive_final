@@ -289,7 +289,7 @@ async function computePreviewStats(
   const before = { durationMs: 0, orders: 0, gmv: 0 };
   if (cur && cur.id !== null) {
     const oldEnd = cur.actualEndMs ?? now;
-    const b = await dbQuery<AnyRow>(conn, `SELECT COUNT(*) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders WHERE session_id = ? AND status_class <> 'tms'`, [cur.id]);
+    const b = await dbQuery<AnyRow>(conn, `SELECT COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders WHERE session_id = ? AND status_class <> 'tms'`, [cur.id]);
     before.orders = Number(b[0]?.cnt ?? 0);
     before.gmv = Number(b[0]?.gmv ?? 0);
     before.durationMs = Math.max(0, oldEnd - cur.actualStartMs);
@@ -315,23 +315,30 @@ async function computePreviewStats(
   const hostName = (id: string) => hostRows.find((h) => h.id === id)?.name ?? id;
 
   const byHostMap = new Map<string, { hostId: string; hostName: string; orders: number; gmv: number }>();
-  const addToHost = (hostId: string, gmv: number) => {
+  const byHostOrders = new Map<string, Set<string>>();
+  const addToHost = (hostId: string, orderId: string, gmv: number) => {
     const entry = byHostMap.get(hostId) ?? { hostId, hostName: hostName(hostId), orders: 0, gmv: 0 };
-    entry.orders += 1;
+    const seen = byHostOrders.get(hostId) ?? new Set<string>();
+    seen.add(orderId);
+    byHostOrders.set(hostId, seen);
+    entry.orders = seen.size;
     entry.gmv += gmv;
     byHostMap.set(hostId, entry);
   };
   let afterGmv = 0;
+  const afterOrders = new Set<string>();
   for (const o of rows) {
     const t = Number(o.orderTimeMs);
     const backup = backups.find((b) => Number(b.startMs) <= t && t < Number(b.endMs));
-    addToHost(backup ? backup.hostId : cand.hostId, Number(o.gmv));
+    const orderKey = String(o.orderId);
+    addToHost(backup ? backup.hostId : cand.hostId, orderKey, Number(o.gmv));
+    afterOrders.add(orderKey);
     afterGmv += Number(o.gmv);
   }
   // Orders currently attributed to this session but now outside the new range stop counting.
   const after = {
     durationMs: Math.max(0, newEnd - cand.actualStartMs),
-    orders: cand.status === 'done' ? rows.length : 0,
+    orders: cand.status === 'done' ? afterOrders.size : 0,
     gmv: cand.status === 'done' ? afterGmv : 0,
     byHost: cand.status === 'done' ? [...byHostMap.values()] : [],
   };
@@ -340,7 +347,7 @@ async function computePreviewStats(
   if (cand.status === 'done') {
     const un = await dbQuery<AnyRow>(
       conn,
-      `SELECT COUNT(*) AS cnt FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND studio_id = ? AND session_id IS NULL
+      `SELECT COUNT(DISTINCT order_id) AS cnt FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND studio_id = ? AND session_id IS NULL
          AND order_time_ms >= ? AND order_time_ms < ?`,
       [cand.studioId, cand.actualStartMs, newEnd],
     );
@@ -348,7 +355,7 @@ async function computePreviewStats(
   } else {
     const un = await dbQuery<AnyRow>(
       conn,
-      `SELECT COUNT(*) AS cnt FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND studio_id = ? AND order_time_ms >= ? AND order_time_ms < ?`,
+      `SELECT COUNT(DISTINCT order_id) AS cnt FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND studio_id = ? AND order_time_ms >= ? AND order_time_ms < ?`,
       [cand.studioId, cand.actualStartMs, newEnd],
     );
     unlinkedAfter = Number(un[0]?.cnt ?? 0);

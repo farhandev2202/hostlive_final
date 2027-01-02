@@ -72,7 +72,6 @@ describe('finance audit fixes', () => {
     await submitViewers(frisya, s.id, 10, T('2026-12-10', 9, 0));
     await verifyAllValid(admin, '2026-12', T('2026-12-10', 9, 10));
     await seedFinanceForClose(['2026-12']);
-    expect(await getFinancePage('2026-12', T('2027-01-01', 9, 0))).not.toHaveProperty('orders');
     const dec = await finalizeMonth(admin, '2026-12', T('2027-01-01', 9, 0));
     expect(dec.final.status).toBe('final');
     const snapshot = await dbQuery<{ snapshot_json: string | Record<string, unknown> }>(getPool(), "SELECT snapshot_json FROM finance_close_versions WHERE month = '2026-12' ORDER BY version DESC LIMIT 1");

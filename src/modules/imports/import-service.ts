@@ -323,26 +323,28 @@ export async function commitImport(
   approveVerified: boolean,
   now: number,
 ) {
-  // Parse + size checks before holding a transaction open.
+  // Parse + analyze before opening the write transaction; only revalidation, locks and writes stay inside.
   if (!/\.xlsx$/i.test(filename)) throw badRequest('INVALID_FILE_TYPE', 'Format file harus .xlsx.');
   if (buffer.length > 5 * 1024 * 1024) throw badRequest('FILE_TOO_LARGE', 'Ukuran file melebihi 5 MB.');
-  await getStudioForImport(getPool(), studioId);
+  const a = await analyze(getPool(), buffer, filename, studioId);
+  if (a.blocking) {
+    throw new AppError(409, 'IMPORT_INVALID', 'File memiliki masalah validasi. Tidak ada data yang disimpan.', { issues: a.issues.slice(0, 100), errorCount: a.errorCount });
+  }
+  if (a.verifiedAffected.length > 0 && !approveVerified && (a.newCount > 0 || a.changedCount > 0)) {
+    throw new AppError(
+      409,
+      'VERIFIED_APPROVAL_REQUIRED',
+      `Perubahan menyentuh ${a.verifiedAffected.length} sesi terverifikasi. Setujui perubahan di pratinjau untuk membatalkan verifikasinya.`,
+      { verifiedAffected: a.verifiedAffected },
+    );
+  }
+  const { lockMonths } = await import('@/modules/reports/report-service');
 
   const result = await withTransaction(async (conn) => {
-    const a = await analyze(conn, buffer, filename, studioId);
-    if (a.blocking) {
-      throw new AppError(409, 'IMPORT_INVALID', 'File memiliki masalah validasi. Tidak ada data yang disimpan.', { issues: a.issues.slice(0, 100), errorCount: a.errorCount });
-    }
-    if (a.verifiedAffected.length > 0 && !approveVerified && (a.newCount > 0 || a.changedCount > 0)) {
-      throw new AppError(
-        409,
-        'VERIFIED_APPROVAL_REQUIRED',
-        `Perubahan menyentuh ${a.verifiedAffected.length} sesi terverifikasi. Setujui perubahan di pratinjau untuk membatalkan verifikasinya.`,
-        { verifiedAffected: a.verifiedAffected },
-      );
-    }
-    const { lockMonths } = await import('@/modules/reports/report-service');
+    // Lock all changed months before any plain read or write; lockMonths re-reads the latest
+    // monthly_reports rows, so finalization/corrections that commit during analysis are seen.
     await lockMonths(conn, a.changedMonths);
+    await getStudioForImport(conn, studioId);
 
     const summary = publicSummary(a);
     const isNoop = a.newCount === 0 && a.changedCount === 0;
@@ -387,6 +389,7 @@ export async function commitImport(
     let touchedLive = false;
     const touchedRows = a.diffs.filter((d) => d.status === 'new' || d.status === 'changed');
     const clearedLive: RowDiff[] = [];
+    const liveKeys: Array<[string, string]> = [];
     for (const d of touchedRows) {
       const r = d.row;
       if (d.existing && d.existing.content_type === 'LIVE' && r.contentType !== 'LIVE') clearedLive.push(d);
@@ -394,6 +397,7 @@ export async function commitImport(
         touchedLive = true;
         liveMin = Math.min(liveMin, r.orderTimeMs);
         liveMax = Math.max(liveMax, r.orderTimeMs);
+        liveKeys.push([r.orderId, r.skuId]);
       }
     }
     const rowPlaceholder = `(${Array.from({ length: 27 }, () => '?').join(', ')}, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`;
@@ -461,7 +465,8 @@ export async function commitImport(
       await dbExecute(conn, 'UPDATE live_sessions SET verified = 0, updated_at = ? WHERE id IN (?) AND verified = 1', [now, a.verifiedAffected.map((v) => v.id)]);
     }
     if (touchedLive) {
-      await reattributeRange(conn, a.studio.id, liveMin, liveMax + 1, now);
+      // Only the imported LIVE rows need re-attribution; unrelated rows in the min..max span stay unlocked.
+      await reattributeRange(conn, a.studio.id, liveMin, liveMax + 1, now, liveKeys);
     }
     await writeAudit(
       conn,

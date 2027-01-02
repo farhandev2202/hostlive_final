@@ -129,25 +129,42 @@ async function runIdempotent<T>(
   fn: (conn: PoolConnection) => Promise<T>,
 ): Promise<T> {
   const keyHash = key ? crypto.createHash('sha256').update(`${userId}|${action}|${key}`).digest('hex') : null;
+  if (!keyHash) return withTransaction((conn) => fn(conn));
+  // Cleanup runs outside the transaction: a range DELETE keeps gap locks that can deadlock with concurrent reservations.
+  await dbExecute(getPool(), 'DELETE FROM idempotency_keys WHERE created_at < ?', [now - IDEMPOTENCY_TTL_MS]);
   return withTransaction(async (conn) => {
-    if (keyHash) {
-      await dbExecute(conn, 'DELETE FROM idempotency_keys WHERE created_at < ?', [now - IDEMPOTENCY_TTL_MS]);
-      const rows = await dbQuery<AnyRow>(conn, 'SELECT response_json FROM idempotency_keys WHERE key_hash = ? LIMIT 1', [keyHash]);
-      if (rows[0]) {
-        const stored = rows[0].response_json;
-        return (typeof stored === 'string' ? JSON.parse(stored) : stored) as T;
-      }
-    }
-    const result = await fn(conn);
-    if (keyHash) {
+    // Reserve the key before running fn so a concurrent transaction with the same key waits on
+    // the unique primary key instead of both running fn; the placeholder is replaced before commit
+    // and disappears on rollback.
+    let reserved = false;
+    try {
       await dbExecute(conn, 'INSERT INTO idempotency_keys (key_hash, user_id, action, response_json, created_at) VALUES (?, ?, ?, ?, ?)', [
         keyHash,
         userId,
         action,
-        JSON.stringify(result),
+        '{}',
+        now,
+      ]);
+      reserved = true;
+    } catch (err: any) {
+      if (err?.code !== 'ER_DUP_ENTRY') throw err;
+    }
+    if (!reserved) {
+      const rows = await dbQuery<AnyRow>(conn, 'SELECT response_json FROM idempotency_keys WHERE key_hash = ? LIMIT 1 FOR UPDATE', [keyHash]);
+      if (rows[0]) {
+        const stored = rows[0].response_json;
+        return (typeof stored === 'string' ? JSON.parse(stored) : stored) as T;
+      }
+      await dbExecute(conn, 'INSERT INTO idempotency_keys (key_hash, user_id, action, response_json, created_at) VALUES (?, ?, ?, ?, ?)', [
+        keyHash,
+        userId,
+        action,
+        '{}',
         now,
       ]);
     }
+    const result = await fn(conn);
+    await dbExecute(conn, 'UPDATE idempotency_keys SET response_json = ? WHERE key_hash = ?', [JSON.stringify(result), keyHash]);
     return result;
   });
 }
@@ -661,7 +678,10 @@ export type AdminStudioView = {
   coverReason: string | null;
 };
 
-export async function getAdminMonitoring(user: SessionUser, now: number): Promise<{ serverNow: number; studios: AdminStudioView[] }> {
+export async function getAdminMonitoring(
+  user: SessionUser,
+  now: number,
+): Promise<{ serverNow: number; studios: AdminStudioView[]; unlinkedToday: { count: number; gmv: number } }> {
   const pool = getPool();
   const studioRows = await dbQuery<AnyRow>(pool, 'SELECT * FROM studios WHERE active = 1 ORDER BY sort_order, name');
   const runningMains = await dbQuery<AnyRow>(pool, `${SESSION_SELECT} WHERE s.type <> 'backup' AND s.status = 'running'`);
@@ -693,6 +713,12 @@ export async function getAdminMonitoring(user: SessionUser, now: number): Promis
     `SELECT studio_id AS studioId, COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv
        FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND session_id IS NULL AND order_time_ms >= ? AND order_time_ms < ? AND studio_id IS NOT NULL
       GROUP BY studio_id`,
+    [dayStart, dayEnd],
+  );
+  const unlinkedTodayRows = await dbQuery<AnyRow>(
+    pool,
+    `SELECT COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv
+       FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND session_id IS NULL AND order_time_ms >= ? AND order_time_ms < ?`,
     [dayStart, dayEnd],
   );
   const sessionsDoneRows = await dbQuery<AnyRow>(
@@ -777,7 +803,11 @@ export async function getAdminMonitoring(user: SessionUser, now: number): Promis
     };
   });
 
-  return { serverNow: now, studios };
+  return {
+    serverNow: now,
+    studios,
+    unlinkedToday: { count: Number(unlinkedTodayRows[0]?.cnt ?? 0), gmv: Number(unlinkedTodayRows[0]?.gmv ?? 0) },
+  };
 }
 
 export type SessionListRow = SessionDto & {
@@ -817,7 +847,7 @@ export async function listMainSessions(filter: { date?: string; studioId?: strin
   const backups = backupRows.map(toSessionDto);
   const orderRows = await dbQuery<AnyRow>(
     pool,
-    `SELECT session_id AS sessionId, COUNT(*) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND session_id IN (?) GROUP BY session_id`,
+    `SELECT session_id AS sessionId, COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND session_id IN (?) GROUP BY session_id`,
     [ids],
   );
   return mains.map((m) => {
@@ -874,6 +904,11 @@ export async function getSessionDetail(sessionId: number, now: number) {
       WHERE o.session_id = ? AND o.status_class <> 'tms' GROUP BY o.actual_host_id, u.name ORDER BY gmv DESC`,
     [sessionId],
   );
+  const nonTmsSum = await dbQuery<AnyRow>(
+    pool,
+    `SELECT COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders WHERE session_id = ? AND status_class <> 'tms'`,
+    [sessionId],
+  );
   const tmsSum = await dbQuery<AnyRow>(
     pool,
     `SELECT COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders WHERE session_id = ? AND status_class = 'tms'`,
@@ -881,7 +916,7 @@ export async function getSessionDetail(sessionId: number, now: number) {
   );
   const unlinked = await dbQuery<AnyRow>(
     pool,
-    `SELECT COUNT(*) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders
+    `SELECT COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv FROM orders
       WHERE content_type = 'LIVE' AND status_class <> 'tms' AND studio_id = ? AND session_id IS NULL AND order_time_ms >= ? AND order_time_ms < ?`,
     [session.studioId, session.actualStartMs, endMs],
   );
@@ -905,8 +940,8 @@ export async function getSessionDetail(sessionId: number, now: number) {
     corrections: corrections.map((c) => ({ ...c, id: Number(c.id), beforeJson: parseJson(c.beforeJson), afterJson: parseJson(c.afterJson) })),
     orders: {
       byHost: byHost.map((r) => ({ hostId: r.hostId, hostName: r.hostName, count: Number(r.cnt), gmv: Number(r.gmv) })),
-      totalCount: byHost.reduce((s, r) => s + Number(r.cnt), 0),
-      totalGmv: byHost.reduce((s, r) => s + Number(r.gmv), 0),
+      totalCount: Number(nonTmsSum[0]?.cnt ?? 0),
+      totalGmv: Number(nonTmsSum[0]?.gmv ?? 0),
       tmsCount: Number(tmsSum[0]?.cnt ?? 0),
       tmsGmv: Number(tmsSum[0]?.gmv ?? 0),
       unlinkedInRange: { count: Number(unlinked[0]?.cnt ?? 0), gmv: Number(unlinked[0]?.gmv ?? 0) },
@@ -1124,7 +1159,7 @@ export async function getAdminPeriodStats(month: string): Promise<{ byStudio: Re
   const unlinkedRows = await dbQuery<AnyRow>(
     pool,
     `SELECT studio_id AS studioId, COUNT(DISTINCT order_id) AS orders, COALESCE(SUM(gmv), 0) AS gmv
-       FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND session_id IS NULL AND studio_id IS NOT NULL
+       FROM orders WHERE content_type = 'LIVE' AND status_class <> 'tms' AND session_id IS NULL
          AND order_time_ms >= ? AND order_time_ms < ?
       GROUP BY studio_id`,
     [startMs, endMs],
@@ -1141,7 +1176,14 @@ export async function getAdminPeriodStats(month: string): Promise<{ byStudio: Re
     st.tmsOrders = Number(r.orders);
     st.tmsGmv = Number(r.gmv);
   }
+  let unattributedUnlinkedCount = 0;
+  let unattributedUnlinkedGmv = 0;
   for (const r of unlinkedRows) {
+    if (r.studioId === null || r.studioId === undefined) {
+      unattributedUnlinkedCount = Number(r.orders);
+      unattributedUnlinkedGmv = Number(r.gmv);
+      continue;
+    }
     const st = (byStudio[r.studioId] ??= empty());
     st.unlinkedCount = Number(r.orders);
     st.unlinkedGmv = Number(r.gmv);
@@ -1157,5 +1199,7 @@ export async function getAdminPeriodStats(month: string): Promise<{ byStudio: Re
     totals.unlinkedCount += st.unlinkedCount;
     totals.unlinkedGmv += st.unlinkedGmv;
   }
+  totals.unlinkedCount += unattributedUnlinkedCount;
+  totals.unlinkedGmv += unattributedUnlinkedGmv;
   return { byStudio, totals };
 }

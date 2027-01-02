@@ -67,11 +67,14 @@ type OrderAttrRow = {
   actualHostId: string | null;
   method: 'auto' | 'manual' | null;
   attrReason: string | null;
+  gmv: number;
 };
 
 /**
  * Re-evaluate automatic LIVE order attribution for one studio and time range.
  * Manual attributions are never touched. Any session whose attributed orders change loses verification.
+ * Lock only non-manual orders before reading sessions so concurrent changes serialize in the same order.
+ * When orderKeys is provided (import commit), only those exact order lines are locked/evaluated.
  */
 export async function reattributeRange(
   conn: PoolConnection,
@@ -79,23 +82,41 @@ export async function reattributeRange(
   fromMs: number,
   toMs: number,
   now: number,
+  orderKeys?: Array<[string, string]>,
 ): Promise<ReattributeResult> {
   if (!(toMs > fromMs)) return { evaluated: 0, updated: 0, affectedSessionIds: [], unlinkedCount: 0, unlinkedGmv: 0 };
-  const orders = await dbQuery<OrderAttrRow>(
-    conn,
-    `SELECT order_id AS orderId, sku_id AS skuId, order_time_ms AS orderTimeMs, session_id AS sessionId,
-            actual_host_id AS actualHostId, attribution_method AS method, attribution_reason AS attrReason
+  const orderSelect = `SELECT order_id AS orderId, sku_id AS skuId, order_time_ms AS orderTimeMs, session_id AS sessionId,
+            actual_host_id AS actualHostId, attribution_method AS method, attribution_reason AS attrReason, gmv
        FROM orders
       WHERE content_type = 'LIVE' AND studio_id = ?
         AND order_time_ms >= ? AND order_time_ms < ?
-      FOR UPDATE`,
-    [studioId, fromMs, toMs],
-  );
+        AND (attribution_method IS NULL OR attribution_method <> 'manual')`;
+  let orders: OrderAttrRow[] = [];
+  if (orderKeys) {
+    if (orderKeys.length === 0) return { evaluated: 0, updated: 0, affectedSessionIds: [], unlinkedCount: 0, unlinkedGmv: 0 };
+    const unique = new Map<string, [string, string]>();
+    for (const [orderId, skuId] of orderKeys) unique.set(JSON.stringify([orderId, skuId]), [orderId, skuId]);
+    const keys = [...unique.values()].sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : a[0] < b[0] ? -1 : 1));
+    for (let i = 0; i < keys.length; i += 200) {
+      const chunk = keys.slice(i, i + 200);
+      const tuples = chunk.map(() => '(?, ?)').join(', ');
+      const rows = await dbQuery<OrderAttrRow>(
+        conn,
+        `${orderSelect} AND (order_id, sku_id) IN (${tuples}) FOR UPDATE`,
+        [studioId, fromMs, toMs, ...chunk.flat()],
+      );
+      orders.push(...rows);
+    }
+  } else {
+    orders = await dbQuery<OrderAttrRow>(conn, `${orderSelect} FOR UPDATE`, [studioId, fromMs, toMs]);
+  }
   if (orders.length === 0) return { evaluated: 0, updated: 0, affectedSessionIds: [], unlinkedCount: 0, unlinkedGmv: 0 };
 
   const sessions = await loadStudioAttributionSessions(conn, studioId, fromMs, toMs);
   const affected = new Set<number>();
   let updated = 0;
+  let keyUnlinkedCount = 0;
+  let keyUnlinkedGmv = 0;
   const groups = new Map<string, { nextSessionId: number | null; nextHostId: string | null; method: 'auto' | null; reason: string | null; keys: Array<[string, string]> }>();
   for (const order of orders) {
     if (order.method === 'manual') continue;
@@ -108,6 +129,10 @@ export async function reattributeRange(
       nextHostId = res.hostId;
     } else {
       nextReason = res.reason;
+    }
+    if (orderKeys && nextSessionId === null) {
+      keyUnlinkedCount += 1;
+      keyUnlinkedGmv += Number(order.gmv ?? 0);
     }
 
     const desiredMethod = nextSessionId !== null ? 'auto' : null;
@@ -153,13 +178,19 @@ export async function reattributeRange(
     await dbExecute(conn, 'UPDATE live_sessions SET verified = 0, updated_at = ? WHERE id IN (?) AND verified = 1', [now, [...affected]]);
   }
 
-  const unlinked = await dbQuery<{ c: number; g: number }>(
-    conn,
-    `SELECT COUNT(*) AS c, COALESCE(SUM(gmv), 0) AS g FROM orders
-      WHERE content_type = 'LIVE' AND studio_id = ? AND order_time_ms >= ? AND order_time_ms < ? AND session_id IS NULL`,
-    [studioId, fromMs, toMs],
-  );
-  const unlinkedRow = unlinked[0];
+  let unlinkedCount = keyUnlinkedCount;
+  let unlinkedGmv = keyUnlinkedGmv;
+  if (!orderKeys) {
+    const unlinked = await dbQuery<{ c: number; g: number }>(
+      conn,
+      `SELECT COUNT(*) AS c, COALESCE(SUM(gmv), 0) AS g FROM orders
+        WHERE content_type = 'LIVE' AND studio_id = ? AND order_time_ms >= ? AND order_time_ms < ? AND session_id IS NULL`,
+      [studioId, fromMs, toMs],
+    );
+    const unlinkedRow = unlinked[0];
+    unlinkedCount = Number(unlinkedRow?.c ?? 0);
+    unlinkedGmv = Number(unlinkedRow?.g ?? 0);
+  }
 
-  return { evaluated: orders.length, updated, affectedSessionIds: [...affected], unlinkedCount: Number(unlinkedRow?.c ?? 0), unlinkedGmv: Number(unlinkedRow?.g ?? 0) };
+  return { evaluated: orders.length, updated, affectedSessionIds: [...affected], unlinkedCount, unlinkedGmv };
 }

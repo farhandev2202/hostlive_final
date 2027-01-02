@@ -38,6 +38,8 @@ export async function destroyAuthSession(token: string): Promise<void> {
   await dbExecute(getPool(), 'DELETE FROM auth_sessions WHERE token_hash = ?', [hashToken(token)]);
 }
 
+const DUMMY_PASSWORD_HASH = '$2b$10$fiuX0K9JaV/AyCCzlaNGx.V4gCwWxW9mMgQLs6UanH.w.dBu081zW';
+
 export async function verifyLogin(username: string, password: string): Promise<SessionUser | null> {
   const rows = await dbQuery<UserRow>(
     getPool(),
@@ -45,7 +47,11 @@ export async function verifyLogin(username: string, password: string): Promise<S
     [username.trim().toLowerCase()],
   );
   const user = rows[0];
-  if (!user) return null;
+  if (!user) {
+    // Burn the same bcrypt work for unknown usernames so response timing does not reveal accounts.
+    await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+    return null;
+  }
   const valid = await bcrypt.compare(password, user.password_hash);
   if (!valid) return null;
   return { id: user.id, username: user.username, name: user.name, initials: user.initials, role: user.role };

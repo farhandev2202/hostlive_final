@@ -42,11 +42,24 @@ type HostProduct = {
   gmv: number;
 };
 
+type HostStudio = {
+  studioId: string;
+  studioName: string;
+  mainMs: number;
+  backupMs: number;
+  gmv: number;
+  orders: number;
+  tmsGmv: number;
+  tmsOrders: number;
+  sessions: number;
+};
+
 type Payload = {
   page: number; pages: number; total: number;
   serverNow: number;
   hasImports: boolean;
   entries: Entry[];
+  byStudio: HostStudio[];
   products: HostProduct[];
   monthTarget: { month: string; targetGmv: number | null; achievedGmv: number; orderCount: number; achievementPct: number | null };
   performance: {
@@ -72,7 +85,7 @@ const STATUS_BADGE: Record<string, string> = {
 
 export function HostSessionsClient({ mode }: { mode: 'riwayat' | 'performa' }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading, reload } = usePolling<Payload>(mode === 'performa' ? '/api/host/sessions?all=1' : `/api/host/sessions?page=${page}`, 0);
+  const { data, error, loading, reload } = usePolling<Payload>(mode === 'performa' ? '/api/host/sessions?mode=performa' : `/api/host/sessions?page=${page}`, 0);
 
   if (loading && !data) {
     return (
@@ -97,18 +110,6 @@ export function HostSessionsClient({ mode }: { mode: 'riwayat' | 'performa' }) {
 
   if (mode === 'performa') {
     const p = data.performance;
-    const byStudio = new Map<string, { name: string; mainMs: number; backupMs: number; gmv: number; orders: number; tmsGmv: number; tmsOrders: number; sessions: number }>();
-    for (const e of data.entries) {
-      const row = byStudio.get(e.studioId) ?? { name: e.studioName, mainMs: 0, backupMs: 0, gmv: 0, orders: 0, tmsGmv: 0, tmsOrders: 0, sessions: 0 };
-      row.mainMs += e.effectiveMs;
-      row.backupMs += e.kind === 'backup' ? e.backupMs : 0;
-      row.gmv += e.ownGmv;
-      row.orders += e.ownOrders;
-      row.tmsGmv += e.ownTmsGmv;
-      row.tmsOrders += e.ownTmsOrders;
-      if (e.kind === 'main') row.sessions += 1;
-      byStudio.set(e.studioId, row);
-    }
     const pct = Math.min(100, Math.max(0, data.monthTarget.achievementPct ?? 0));
     return (
       <div>
@@ -258,14 +259,14 @@ export function HostSessionsClient({ mode }: { mode: 'riwayat' | 'performa' }) {
 
         <section className="card mt-3 overflow-hidden">
           <div className="card-header"><h2 className="h6 fw-bold mb-0">Per studio</h2></div>
-          {byStudio.size === 0 ? (
+          {data.byStudio.length === 0 ? (
             <p className="px-3 py-4 mb-0 text-center small text-muted">Belum ada sesi.</p>
           ) : (
             <div className="list-group list-group-flush">
-              {[...byStudio.values()].map((s) => (
-                <div key={s.name} className="list-group-item d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 py-3">
+              {data.byStudio.map((s) => (
+                <div key={s.studioId} className="list-group-item d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 py-3">
                   <div>
-                    <p className="fw-semibold mb-1">{s.name}</p>
+                    <p className="fw-semibold mb-1">{s.studioName}</p>
                     <p className="small text-muted mb-0">{s.sessions} sesi · utama {fmtDuration(s.mainMs)} · backup {fmtDuration(s.backupMs)}</p>
                   </div>
                   <div className="text-start text-sm-end">

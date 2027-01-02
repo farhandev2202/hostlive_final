@@ -96,7 +96,8 @@ const STATUS_BADGE: Record<string, string> = {
 
 export function AdminOrdersClient() {
   const { month, monthLabel } = useAdminPeriod();
-  const settings = usePolling<SettingsData>('/api/settings', 0).data;
+  const settingsPoll = usePolling<SettingsData>('/api/settings', 0);
+  const settings = settingsPoll.data;
 
   const [qInput, setQInput] = useState('');
   const [q, setQ] = useState('');
@@ -139,6 +140,7 @@ export function AdminOrdersClient() {
   const [importResult, setImportResult] = useState<{ batchId: number; noop: boolean; summary: ImportPreview } | null>(null);
 
   const [assignOrder, setAssignOrder] = useState<OrderRow | null>(null);
+  const [assignNotice, setAssignNotice] = useState<string | null>(null);
 
   function openImport() {
     setFile(null);
@@ -266,6 +268,7 @@ export function AdminOrdersClient() {
       </form>
 
       {orders.error ? <div className="mb-3"><Alert tone="error">{orders.error}</Alert></div> : null}
+      {assignNotice ? <div className="mb-3"><Alert tone="ok">{assignNotice}</Alert></div> : null}
 
       <div className="card overflow-hidden mb-4">
         <div className="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
@@ -327,7 +330,12 @@ export function AdminOrdersClient() {
                     </td>
                     <td className="text-end">
                       {o.contentType === 'LIVE' ? (
-                        <button type="button" className="btn btn-light btn-sm" onClick={() => setAssignOrder(o)}>
+                        <button
+                          type="button"
+                          className="btn btn-light btn-sm"
+                          aria-label={`${o.sessionId ? 'Ubah' : 'Tetapkan'} sesi untuk ${o.productName || o.orderId || 'pesanan'}`}
+                          onClick={() => { setAssignNotice(null); setAssignOrder(o); }}
+                        >
                           <Link2 /> {o.sessionId ? 'Ubah' : 'Tetapkan'}
                         </button>
                       ) : null}
@@ -524,9 +532,11 @@ export function AdminOrdersClient() {
       <AssignModal
         order={assignOrder}
         settings={settings}
+        settingsLoading={settingsPoll.loading}
         onClose={() => setAssignOrder(null)}
-        onDone={async () => {
+        onDone={async (assignedSessionId) => {
           setAssignOrder(null);
+          setAssignNotice(`Pesanan berhasil ditetapkan ke sesi #${assignedSessionId}.`);
           await orders.reload();
         }}
       />
@@ -588,30 +598,51 @@ type SessionOption = {
 function AssignModal({
   order,
   settings,
+  settingsLoading,
   onClose,
   onDone,
 }: {
   order: OrderRow | null;
   settings: SettingsData | null;
+  settingsLoading: boolean;
   onClose: () => void;
-  onDone: () => Promise<void>;
+  onDone: (assignedSessionId: number) => Promise<void>;
 }) {
   const [sessionId, setSessionId] = useState('');
+  const [studioId, setStudioId] = useState('');
   const [reason, setReason] = useState('');
   const [sessions, setSessions] = useState<SessionOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const orderKey = order ? JSON.stringify([order.orderId, order.skuId]) : '';
+  const orderTimeMs = order?.orderTimeMs ?? 0;
+  const legacy = order !== null && !order.studioId;
+  const targetStudioId = order ? order.studioId || studioId : '';
+
   useEffect(() => {
-    if (!order || !order.studioId) return;
-    let cancelled = false;
-    const date = wibParts(order.orderTimeMs).dateStr;
     setSessionId('');
+    setStudioId('');
     setReason('');
+    setSessions([]);
     setError(null);
+    setLoading(false);
+  }, [orderKey]);
+
+  useEffect(() => {
+    if (!orderKey) return;
+    setSessionId('');
+    setError(null);
+    setSessions([]);
+    if (!targetStudioId) {
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const date = wibParts(orderTimeMs).dateStr;
     setLoading(true);
-    api<{ sessions: SessionOption[] }>(`/api/admin/sessions?date=${date}&studioId=${order.studioId}`)
+    api<{ sessions: SessionOption[] }>(`/api/admin/sessions?date=${date}&studioId=${encodeURIComponent(targetStudioId)}`)
       .then((d) => {
         if (!cancelled) setSessions(d.sessions.filter((s) => s.status === 'done'));
       })
@@ -624,12 +655,16 @@ function AssignModal({
     return () => {
       cancelled = true;
     };
-  }, [order]);
+  }, [orderKey, targetStudioId, orderTimeMs]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!order) return;
     setError(null);
+    if (!targetStudioId) {
+      setError('Pilih studio terlebih dahulu.');
+      return;
+    }
     if (!sessionId) {
       setError('Pilih sesi selesai yang belum terverifikasi.');
       return;
@@ -638,13 +673,14 @@ function AssignModal({
       setError('Alasan penetapan manual wajib diisi.');
       return;
     }
+    const assignedSessionId = Number(sessionId);
     setBusy(true);
     try {
       await api('/api/orders/assign', {
         method: 'POST',
-        body: JSON.stringify({ orderId: order.orderId, skuId: order.skuId, sessionId: Number(sessionId), reason: reason.trim() }),
+        body: JSON.stringify({ orderId: order.orderId, skuId: order.skuId, sessionId: assignedSessionId, reason: reason.trim() }),
       });
-      await onDone();
+      await onDone(assignedSessionId);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -653,7 +689,14 @@ function AssignModal({
   }
 
   const date = order ? wibParts(order.orderTimeMs).dateStr : '';
-  const studioName = settings?.studios.find((s) => s.id === order?.studioId)?.name ?? '—';
+  const studios = settings?.studios ?? [];
+  const studiosUnavailable = settings !== null && studios.length === 0;
+  const studioName =
+    studios.find((s) => s.id === targetStudioId)?.name ??
+    (order?.studioId === targetStudioId ? order.studioName : null) ??
+    '';
+  const contextStudio = legacy || !studioName ? 'Studio belum ditentukan' : `Studio ${studioName}`;
+  const canSubmit = !!order && !busy && !loading && !!targetStudioId && !!sessionId && reason.trim() !== '';
 
   return (
     <Modal
@@ -664,7 +707,7 @@ function AssignModal({
       footer={
         <>
           <button type="button" className="btn btn-light" onClick={onClose} disabled={busy}>Batal</button>
-          <button type="submit" form="assign-form" className="btn btn-primary" disabled={busy || loading}>
+          <button type="submit" form="assign-form" className="btn btn-primary" disabled={!canSubmit}>
             {busy ? <Spinner /> : <Link2 />}
             Tetapkan Manual
           </button>
@@ -675,47 +718,91 @@ function AssignModal({
         {error ? <Alert tone="error">{error}</Alert> : null}
         <div className="rounded border bg-body-tertiary p-3 small text-muted">
           <p className="mb-1"><span className="fw-semibold text-body">{order?.productName || 'Produk'}</span> · {order?.shopName || '—'}</p>
-          <p className="mb-0">Studio {studioName} · {fmtWibDateTime(order?.orderTimeMs ?? 0, true)} · pilih sesi selesai belum terverifikasi yang mencakup waktu pesanan.</p>
+          <p className="mb-0">{contextStudio} · {fmtWibDateTime(orderTimeMs, true)} · pilih sesi selesai belum terverifikasi yang mencakup waktu pesanan.</p>
         </div>
-        <div>
-          <span className="form-label fw-semibold">Sesi tujuan ({date})</span>
-          {loading ? (
-            <p className="small text-muted d-flex align-items-center gap-2 mb-0"><Spinner /> Memuat sesi…</p>
-          ) : sessions.length === 0 ? (
-            <p className="small text-muted mb-0">Tidak ada sesi selesai di studio ini pada tanggal pesanan.</p>
-          ) : (
-            <div className="d-grid gap-2" style={{ maxHeight: 240, overflowY: 'auto' }}>
-              {sessions.map((s) => {
-                const disabled = s.verified;
-                const inside = order && s.actualStartMs <= order.orderTimeMs && s.actualEndMs !== null && order.orderTimeMs < s.actualEndMs;
-                return (
-                  <label key={s.id} className={`d-flex align-items-center gap-3 rounded border p-2 small ${disabled ? 'opacity-50' : ''}`} style={sessionId === String(s.id) ? { borderColor: 'var(--lk-primary)', background: 'rgba(var(--lk-primary-rgb), .06)' } : undefined}>
-                    <input
-                      type="radio"
-                      name="assign-session"
-                      className="form-check-input mt-0"
-                      value={String(s.id)}
-                      checked={sessionId === String(s.id)}
-                      disabled={disabled}
-                      onChange={(e) => setSessionId(e.target.value)}
-                    />
-                    <span className="flex-grow-1 min-w-0">
-                      <span className="d-block fw-semibold">Sesi #{s.id} · {s.hostName}</span>
-                      <span className="num d-block small text-muted">
-                        {fmtWibTime(s.actualStartMs, true)} – {s.actualEndMs ? fmtWibTime(s.actualEndMs, true) : '—'}
-                        {inside ? ' · pesanan di dalam rentang' : ' · pesanan di luar rentang'}
+        {legacy ? (
+          <div>
+            <label htmlFor="assign-studio" className="form-label fw-semibold">Studio</label>
+            <select
+              id="assign-studio"
+              className="form-select"
+              value={studioId}
+              onChange={(e) => setStudioId(e.target.value)}
+              disabled={busy || settings === null || studios.length === 0}
+              aria-required="true"
+              aria-describedby="assign-studio-help"
+            >
+              {settings === null ? (
+                <option value="">{settingsLoading ? 'Memuat studio…' : 'Daftar studio belum tersedia.'}</option>
+              ) : (
+                <>
+                  <option value="">Pilih studio…</option>
+                  {studios.map((s) => (
+                    <option key={s.id} value={s.id}>{s.active ? s.name : `${s.name} (nonaktif)`}</option>
+                  ))}
+                </>
+              )}
+            </select>
+            {studiosUnavailable ? <p className="small text-muted mb-0">Daftar studio belum tersedia.</p> : null}
+            <p id="assign-studio-help" className="form-text mb-0">Wajib · pesanan ini belum tercatat di studio mana pun.</p>
+          </div>
+        ) : null}
+        <fieldset className="border-0 p-0 m-0">
+          <legend className="form-label fw-semibold mb-1" style={{ fontSize: 'inherit' }}>
+            {studioName ? `Sesi tujuan · ${studioName} (${date})` : `Sesi tujuan (${date})`}
+          </legend>
+          <p className="form-text mt-0 mb-2">Sesi terverifikasi tidak dapat dipilih.</p>
+          <div role="status" aria-live="polite" aria-busy={loading}>
+            {!targetStudioId ? (
+              <p className="small text-muted mb-0">Pilih studio dulu untuk melihat sesi selesai pada tanggal {date}.</p>
+            ) : loading ? (
+              <p className="small text-muted d-flex align-items-center gap-2 mb-0"><Spinner /> Memuat sesi…</p>
+            ) : error && sessions.length === 0 ? null : sessions.length === 0 ? (
+              <p className="small text-muted mb-0">Tidak ada sesi selesai di studio {studioName || 'yang dipilih'} pada tanggal {date}.</p>
+            ) : (
+              <div className="d-grid gap-2" style={{ maxHeight: 240, overflowY: 'auto' }}>
+                {sessions.map((s) => {
+                  const disabled = s.verified;
+                  const inside = order && s.actualStartMs <= order.orderTimeMs && s.actualEndMs !== null && order.orderTimeMs < s.actualEndMs;
+                  return (
+                    <label key={s.id} className={`d-flex align-items-center gap-3 rounded border p-2 small ${disabled ? 'opacity-50' : ''}`} style={sessionId === String(s.id) ? { borderColor: 'var(--lk-primary)', background: 'rgba(var(--lk-primary-rgb), .06)' } : undefined}>
+                      <input
+                        type="radio"
+                        name="assign-session"
+                        className="form-check-input mt-0"
+                        value={String(s.id)}
+                        checked={sessionId === String(s.id)}
+                        disabled={disabled}
+                        onChange={(e) => setSessionId(e.target.value)}
+                      />
+                      <span className="flex-grow-1 min-w-0">
+                        <span className="d-block fw-semibold">Sesi #{s.id} · {s.hostName}</span>
+                        <span className="num d-block small text-muted">
+                          {fmtWibTime(s.actualStartMs, true)} – {s.actualEndMs ? fmtWibTime(s.actualEndMs, true) : '—'}
+                          {inside ? ' · pesanan di dalam rentang' : ' · pesanan di luar rentang'}
+                        </span>
                       </span>
-                    </span>
-                    {s.verified ? <span className="badge bg-secondary-subtle text-secondary">Terverifikasi</span> : inside ? <span className="badge bg-success-subtle text-success">Cocok</span> : null}
-                  </label>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                      {s.verified ? <span className="badge bg-secondary-subtle text-secondary">Terverifikasi</span> : inside ? <span className="badge bg-success-subtle text-success">Cocok</span> : null}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </fieldset>
         <div>
           <label htmlFor="assign-reason" className="form-label fw-semibold">Alasan penetapan</label>
-          <textarea id="assign-reason" rows={2} className="form-control" placeholder="mis. pelaksana aktual dikonfirmasi lewat tangkapan layar live" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <textarea
+            id="assign-reason"
+            rows={2}
+            maxLength={500}
+            className="form-control"
+            placeholder="mis. pelaksana aktual dikonfirmasi lewat tangkapan layar live"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            aria-describedby="assign-reason-help"
+          />
+          <p id="assign-reason-help" className="form-text mb-0">Wajib · maks. 500 karakter.</p>
         </div>
       </form>
     </Modal>

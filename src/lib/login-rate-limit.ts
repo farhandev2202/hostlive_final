@@ -62,3 +62,8 @@ export function clientIpFromHeaders(headers: Headers, trustProxy: boolean): stri
   const forwarded = headers.get('x-forwarded-for')?.split(',')[0]?.trim();
   return forwarded || headers.get('x-real-ip')?.trim() || 'unknown';
 }
+
+/** Shared rate-limit bucket key: "direct" when no trusted proxy is configured. */
+export function loginIpKey(headers: Headers, trustProxy: boolean): string {
+  return `ip:${clientIpFromHeaders(headers, trustProxy)}`;
+}

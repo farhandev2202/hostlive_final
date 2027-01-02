@@ -4,6 +4,10 @@ import { wibParts, wibToEpoch } from '@/lib/time';
 import type { SessionUser } from '@/lib/auth';
 
 type AnyRow = Record<string, any>;
+type OrderSums = { gmv: number; orders: number; tmsGmv: number; tmsOrders: number };
+
+const PAGE_SIZE = 25;
+const EMPTY_SUMS: OrderSums = { gmv: 0, orders: 0, tmsGmv: 0, tmsOrders: 0 };
 
 export type HostHistoryEntry = {
   key: string;
@@ -31,191 +35,376 @@ export type HostHistoryEntry = {
   parentHostName: string | null;
 };
 
+export type HostStudioSummary = {
+  studioId: string;
+  studioName: string;
+  mainMs: number;
+  backupMs: number;
+  gmv: number;
+  orders: number;
+  tmsGmv: number;
+  tmsOrders: number;
+  sessions: number;
+};
+
+function addOrderSum(target: OrderSums, statusClass: unknown, cnt: unknown, gmv: unknown) {
+  if (statusClass === 'tms') {
+    target.tmsGmv += Number(gmv);
+    target.tmsOrders += Number(cnt);
+  } else {
+    target.gmv += Number(gmv);
+    target.orders += Number(cnt);
+  }
+}
+
 export async function getHostSessions(user: SessionUser, now: number, page = 1) {
   const pool = getPool();
-  const mains = await dbQuery<AnyRow>(
-    pool,
-    `SELECT s.id, s.studio_id AS studioId, st.name AS studioName, s.type, s.status, s.verified, s.viewers,
-            s.business_date AS businessDate, s.actual_start_ms AS startMs, s.actual_end_ms AS endMs, s.target_end_ms AS targetEndMs
-       FROM live_sessions s JOIN studios st ON st.id = s.studio_id
-      WHERE s.host_id = ? AND s.type <> 'backup'
-      ORDER BY s.actual_start_ms DESC`,
-    [user.id],
-  );
-  const mainIds = mains.map((m) => Number(m.id));
-  // Backups that belong to this user's own sessions (for duration math) plus backups this user performed for others.
-  const backupRows = await dbQuery<AnyRow>(
-    pool,
-    `SELECT b.id, b.parent_session_id AS parentId, b.studio_id AS studioId, st.name AS studioName, b.host_id AS hostId,
-            b.type, b.status, b.actual_start_ms AS startMs, b.actual_end_ms AS endMs
-       FROM live_sessions b JOIN studios st ON st.id = b.studio_id
-      WHERE b.type = 'backup' AND (b.host_id = ?${mainIds.length ? ' OR b.parent_session_id IN (?)' : ''})
-      ORDER BY b.actual_start_ms ASC`,
-    mainIds.length ? [user.id, mainIds] : [user.id],
-  );
-  const names = await dbQuery<AnyRow>(pool, 'SELECT id, name FROM users');
-  const nameOf = (id: string) => names.find((u) => u.id === id)?.name ?? id;
+  const summaryMode = page === 0;
+  const pageNo = summaryMode ? 0 : Math.max(1, Math.floor(Number(page) || 1));
+  const offset = summaryMode ? 0 : (pageNo - 1) * PAGE_SIZE;
 
-  const ownMainSet = new Set(mainIds);
-  const externalParentIds = [
-    ...new Set(backupRows.filter((b) => b.hostId === user.id && !ownMainSet.has(Number(b.parentId))).map((b) => Number(b.parentId))),
-  ];
-  const externalParents = externalParentIds.length
-    ? await dbQuery<AnyRow>(
-        pool,
-        `SELECT s.id, s.studio_id AS studioId, st.name AS studioName, s.type, s.status, s.verified, s.viewers,
-                s.business_date AS businessDate, s.actual_start_ms AS startMs, s.actual_end_ms AS endMs, s.target_end_ms AS targetEndMs,
-                s.host_id AS hostId
-           FROM live_sessions s JOIN studios st ON st.id = s.studio_id WHERE s.id IN (?)`,
-        [externalParentIds],
-      )
-    : [];
-  const allRelevantMainIds = [...new Set([...mainIds, ...externalParentIds])];
-  const orderRows = allRelevantMainIds.length
-    ? await dbQuery<AnyRow>(
-        pool,
-        `SELECT session_id AS sessionId, actual_host_id AS actualHostId, status_class AS statusClass, COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv
-           FROM orders WHERE content_type = 'LIVE' AND session_id IN (?) GROUP BY session_id, actual_host_id, status_class`,
-        [allRelevantMainIds],
-      )
-    : [];
-  const hasImportsRows = await dbQuery<AnyRow>(pool, 'SELECT 1 AS ok FROM orders LIMIT 1');
+  const [
+    ownMainsPerf,
+    completedBackups,
+    externalBackups,
+    ownOrderAgg,
+    externalOrderAgg,
+    totalRows,
+    hasImportsRows,
+    pageRoots,
+  ] = await Promise.all([
+    dbQuery<AnyRow>(
+      pool,
+      `SELECT s.id, s.studio_id AS studioId, st.name AS studioName, s.actual_start_ms AS startMs,
+              s.actual_end_ms AS endMs, s.status, s.viewers
+         FROM live_sessions s JOIN studios st ON st.id = s.studio_id
+        WHERE s.host_id = ? AND s.type <> 'backup'`,
+      [user.id],
+    ),
+    dbQuery<AnyRow>(
+      pool,
+      `SELECT b.parent_session_id AS parentId, b.host_id AS hostId, b.actual_start_ms AS startMs, b.actual_end_ms AS endMs
+         FROM live_sessions b JOIN live_sessions p ON p.id = b.parent_session_id
+        WHERE b.type = 'backup' AND b.status = 'done' AND b.actual_end_ms IS NOT NULL
+          AND p.host_id = ? AND p.type <> 'backup'`,
+      [user.id],
+    ),
+    dbQuery<AnyRow>(
+      pool,
+      `SELECT b.id, b.parent_session_id AS parentId, b.studio_id AS studioId, st.name AS studioName,
+              b.actual_start_ms AS startMs, b.actual_end_ms AS endMs,
+              p.actual_start_ms AS parentStartMs, p.actual_end_ms AS parentEndMs
+         FROM live_sessions b
+         JOIN studios st ON st.id = b.studio_id
+         JOIN live_sessions p ON p.id = b.parent_session_id
+        WHERE b.type = 'backup' AND b.host_id = ? AND p.host_id <> ?`,
+      [user.id, user.id],
+    ),
+    dbQuery<AnyRow>(
+      pool,
+      `SELECT s.id AS sessionId, s.studio_id AS studioId, MIN(st.name) AS studioName, o.status_class AS statusClass,
+              COUNT(DISTINCT o.order_id) AS cnt, COALESCE(SUM(o.gmv), 0) AS gmv
+         FROM live_sessions s
+         JOIN studios st ON st.id = s.studio_id
+         JOIN orders o ON o.session_id = s.id AND o.actual_host_id = ? AND o.content_type = 'LIVE'
+        WHERE s.host_id = ? AND s.type <> 'backup'
+        GROUP BY s.id, s.studio_id, o.status_class`,
+      [user.id, user.id],
+    ),
+    dbQuery<AnyRow>(
+      pool,
+      `SELECT b.id AS backupId, o.status_class AS statusClass,
+              COUNT(DISTINCT o.order_id) AS cnt, COALESCE(SUM(o.gmv), 0) AS gmv
+         FROM live_sessions b
+         JOIN live_sessions p ON p.id = b.parent_session_id AND p.host_id <> ?
+         JOIN orders o ON o.session_id = b.parent_session_id AND o.actual_host_id = ?
+              AND o.content_type = 'LIVE' AND o.order_time_ms >= b.actual_start_ms
+              AND o.order_time_ms < COALESCE(b.actual_end_ms, ?)
+        WHERE b.type = 'backup' AND b.host_id = ?
+        GROUP BY b.id, o.status_class`,
+      [user.id, user.id, now, user.id],
+    ),
+    dbQuery<AnyRow>(
+      pool,
+      `SELECT
+         (SELECT COUNT(*) FROM live_sessions s WHERE s.host_id = ? AND s.type <> 'backup') +
+         (SELECT COUNT(*) FROM live_sessions b JOIN live_sessions p ON p.id = b.parent_session_id
+           WHERE b.type = 'backup' AND b.host_id = ? AND p.host_id <> ?) AS total`,
+      [user.id, user.id, user.id],
+    ),
+    dbQuery<AnyRow>(pool, 'SELECT 1 AS ok FROM orders LIMIT 1'),
+    summaryMode
+      ? Promise.resolve([] as AnyRow[])
+      : dbQuery<AnyRow>(
+          pool,
+          `SELECT kind, id, startMs FROM (
+             SELECT 'main' AS kind, s.id AS id, s.actual_start_ms AS startMs
+               FROM live_sessions s
+              WHERE s.host_id = ? AND s.type <> 'backup'
+             UNION ALL
+             SELECT 'backup' AS kind, b.id AS id, b.actual_start_ms AS startMs
+               FROM live_sessions b JOIN live_sessions p ON p.id = b.parent_session_id
+              WHERE b.type = 'backup' AND b.host_id = ? AND p.host_id <> ?
+           ) AS roots
+          ORDER BY startMs DESC, CASE kind WHEN 'main' THEN 0 ELSE 1 END, id ASC
+          LIMIT ? OFFSET ?`,
+          [user.id, user.id, user.id, PAGE_SIZE, offset],
+        ),
+  ]);
+
   const hasImports = hasImportsRows.length > 0;
+  const total = Number(totalRows[0]?.total ?? 0);
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  const ownSums = (sessionId: number) => {
-    let gmv = 0;
-    let orders = 0;
-    let tmsGmv = 0;
-    let tmsOrders = 0;
-    for (const r of orderRows) {
-      if (Number(r.sessionId) !== sessionId || r.actualHostId !== user.id) continue;
-      if (r.statusClass === 'tms') {
-        tmsGmv += Number(r.gmv);
-        tmsOrders += Number(r.cnt);
-      } else {
-        gmv += Number(r.gmv);
-        orders += Number(r.cnt);
-      }
+  type StudioAcc = HostStudioSummary & { latestStartMs: number };
+  const byStudioMap = new Map<string, StudioAcc>();
+  const studioRow = (studioId: string, studioName: string, startMs: number): StudioAcc => {
+    let row = byStudioMap.get(studioId);
+    if (!row) {
+      row = {
+        studioId,
+        studioName,
+        mainMs: 0,
+        backupMs: 0,
+        gmv: 0,
+        orders: 0,
+        tmsGmv: 0,
+        tmsOrders: 0,
+        sessions: 0,
+        latestStartMs: startMs,
+      };
+      byStudioMap.set(studioId, row);
+    } else {
+      if (studioName) row.studioName = studioName;
+      if (startMs > row.latestStartMs) row.latestStartMs = startMs;
     }
-    return { gmv, orders, tmsGmv, tmsOrders };
+    return row;
   };
-  const backupParentIds = [...new Set(backupRows.filter((b) => b.hostId === user.id).map((b) => Number(b.parentId)))];
-  const backupOrderRows = backupParentIds.length
-    ? await dbQuery<AnyRow>(
-        pool,
-        `SELECT order_id AS orderId, session_id AS sessionId, status_class AS statusClass, gmv, order_time_ms AS orderTimeMs
-           FROM orders WHERE content_type = 'LIVE' AND session_id IN (?) AND actual_host_id = ?`,
-        [backupParentIds, user.id],
-      )
-    : [];
-  const ownRangeSums = (sessionId: number, fromMs: number, toMs: number) => {
-    let gmv = 0;
-    let tmsGmv = 0;
-    const orderIds = new Set<string>();
-    const tmsOrderIds = new Set<string>();
-    for (const r of backupOrderRows) {
-      const t = Number(r.orderTimeMs);
-      if (Number(r.sessionId) !== sessionId || t < fromMs || t >= toMs) continue;
-      if (r.statusClass === 'tms') {
-        tmsGmv += Number(r.gmv);
-        tmsOrderIds.add(String(r.orderId));
-      } else {
-        gmv += Number(r.gmv);
-        orderIds.add(String(r.orderId));
-      }
-    }
-    return { gmv, orders: orderIds.size, tmsGmv, tmsOrders: tmsOrderIds.size };
+
+  const completedByParent = new Map<number, Array<{ hostId: string; startMs: number; endMs: number }>>();
+  for (const b of completedBackups) {
+    const parentId = Number(b.parentId);
+    const list = completedByParent.get(parentId) ?? [];
+    list.push({ hostId: String(b.hostId), startMs: Number(b.startMs), endMs: Number(b.endMs) });
+    completedByParent.set(parentId, list);
+  }
+
+  let viewers = 0;
+  let sessionsDone = 0;
+  for (const m of ownMainsPerf) {
+    const id = Number(m.id);
+    const endMs = m.endMs === null ? now : Number(m.endMs);
+    const breakdown = computeDurations(
+      { startMs: Number(m.startMs), endMs, hostId: user.id },
+      completedByParent.get(id) ?? [],
+    );
+    const row = studioRow(String(m.studioId), String(m.studioName), Number(m.startMs));
+    row.mainMs += breakdown.effectiveMainMs;
+    row.sessions += 1;
+    viewers += m.viewers === null ? 0 : Number(m.viewers);
+    if (m.status === 'done') sessionsDone += 1;
+  }
+
+  const backupAggById = new Map<number, OrderSums>();
+  for (const r of externalOrderAgg) {
+    const id = Number(r.backupId);
+    const agg = backupAggById.get(id) ?? { ...EMPTY_SUMS };
+    addOrderSum(agg, r.statusClass, r.cnt, r.gmv);
+    backupAggById.set(id, agg);
+  }
+
+  for (const b of externalBackups) {
+    const id = Number(b.id);
+    const parentEnd = b.parentEndMs === null ? now : Number(b.parentEndMs);
+    const bStart = Number(b.startMs);
+    const bEnd = b.endMs === null ? now : Number(b.endMs);
+    const overlapMs = Math.max(0, Math.min(parentEnd, bEnd) - Math.max(Number(b.parentStartMs), bStart));
+    const row = studioRow(String(b.studioId), String(b.studioName), bStart);
+    row.backupMs += overlapMs;
+    const ord = backupAggById.get(id) ?? EMPTY_SUMS;
+    row.gmv += ord.gmv;
+    row.orders += ord.orders;
+    row.tmsGmv += ord.tmsGmv;
+    row.tmsOrders += ord.tmsOrders;
+  }
+
+  for (const r of ownOrderAgg) {
+    const row = studioRow(String(r.studioId), String(r.studioName ?? r.studioId), 0);
+    const target: OrderSums = {
+      gmv: 0,
+      orders: 0,
+      tmsGmv: 0,
+      tmsOrders: 0,
+    };
+    addOrderSum(target, r.statusClass, r.cnt, r.gmv);
+    row.gmv += target.gmv;
+    row.orders += target.orders;
+    row.tmsGmv += target.tmsGmv;
+    row.tmsOrders += target.tmsOrders;
+  }
+
+  const byStudio: HostStudioSummary[] = [...byStudioMap.values()]
+    .sort((a, b) => b.latestStartMs - a.latestStartMs || a.studioId.localeCompare(b.studioId))
+    .map(({ latestStartMs: _latestStartMs, ...rest }) => rest);
+
+  const performance = {
+    ownGmv: byStudio.reduce((sum, s) => sum + s.gmv, 0),
+    ownOrders: byStudio.reduce((sum, s) => sum + s.orders, 0),
+    ownTmsGmv: byStudio.reduce((sum, s) => sum + s.tmsGmv, 0),
+    ownTmsOrders: byStudio.reduce((sum, s) => sum + s.tmsOrders, 0),
+    mainMs: byStudio.reduce((sum, s) => sum + s.mainMs, 0),
+    backupMs: byStudio.reduce((sum, s) => sum + s.backupMs, 0),
+    viewers,
+    sessionsDone,
+    sessionsTotal: ownMainsPerf.length,
   };
 
   const entries: HostHistoryEntry[] = [];
-  const mainById = new Map<number, AnyRow>();
-  for (const m of mains) mainById.set(Number(m.id), m);
-  for (const p of externalParents) mainById.set(Number(p.id), p);
+  if (!summaryMode && pageRoots.length > 0) {
+    const pageMainIds = pageRoots.filter((r) => r.kind === 'main').map((r) => Number(r.id));
+    const pageBackupIds = pageRoots.filter((r) => r.kind === 'backup').map((r) => Number(r.id));
 
-  for (const m of mains) {
-    const id = Number(m.id);
-    const endMs = m.endMs === null ? now : Number(m.endMs);
-    const ownBackups = backupRows.filter((b) => Number(b.parentId) === id);
-    const completed = ownBackups.filter((b) => b.status === 'done' && b.endMs !== null);
-    const breakdown = computeDurations(
-      { startMs: Number(m.startMs), endMs, hostId: user.id },
-      completed.map((b) => ({ hostId: b.hostId, startMs: Number(b.startMs), endMs: Number(b.endMs) })),
-    );
-    const sums = ownSums(id);
-    entries.push({
-      key: `main-${id}`,
-      kind: 'main',
-      id,
-      studioId: m.studioId,
-      studioName: m.studioName,
-      type: m.type,
-      businessDate: m.businessDate,
-      startMs: Number(m.startMs),
-      endMs: m.endMs === null ? null : Number(m.endMs),
-      status: m.status,
-      viewers: m.viewers === null ? null : Number(m.viewers),
-      verified: Boolean(m.verified),
-      effectiveMs: breakdown.effectiveMainMs,
-      backupMs: breakdown.backupCoveredMs,
-      grossMs: breakdown.grossMs,
-      ownGmv: sums.gmv,
-      ownOrders: sums.orders,
-      ownTmsGmv: sums.tmsGmv,
-      ownTmsOrders: sums.tmsOrders,
-      targetEndMs: m.targetEndMs === null ? null : Number(m.targetEndMs),
-      parentSessionId: null,
-      parentHostName: null,
-    });
+    const [pageMains, pageMainBackups, pageMainOrderAgg, pageExternalBackups] = await Promise.all([
+      pageMainIds.length
+        ? dbQuery<AnyRow>(
+            pool,
+            `SELECT s.id, s.studio_id AS studioId, st.name AS studioName, s.type, s.status, s.verified, s.viewers,
+                    s.business_date AS businessDate, s.actual_start_ms AS startMs, s.actual_end_ms AS endMs, s.target_end_ms AS targetEndMs
+               FROM live_sessions s JOIN studios st ON st.id = s.studio_id
+              WHERE s.id IN (?)`,
+            [pageMainIds],
+          )
+        : Promise.resolve([] as AnyRow[]),
+      pageMainIds.length
+        ? dbQuery<AnyRow>(
+            pool,
+            `SELECT b.id, b.parent_session_id AS parentId, b.host_id AS hostId, b.status,
+                    b.actual_start_ms AS startMs, b.actual_end_ms AS endMs
+               FROM live_sessions b
+              WHERE b.type = 'backup' AND b.parent_session_id IN (?)
+              ORDER BY b.actual_start_ms ASC`,
+            [pageMainIds],
+          )
+        : Promise.resolve([] as AnyRow[]),
+      pageMainIds.length
+        ? dbQuery<AnyRow>(
+            pool,
+            `SELECT session_id AS sessionId, status_class AS statusClass,
+                    COUNT(DISTINCT order_id) AS cnt, COALESCE(SUM(gmv), 0) AS gmv
+               FROM orders
+              WHERE content_type = 'LIVE' AND actual_host_id = ? AND session_id IN (?)
+              GROUP BY session_id, status_class`,
+            [user.id, pageMainIds],
+          )
+        : Promise.resolve([] as AnyRow[]),
+      pageBackupIds.length
+        ? dbQuery<AnyRow>(
+            pool,
+            `SELECT b.id, b.parent_session_id AS parentId, b.studio_id AS studioId, st.name AS studioName,
+                    b.status, b.actual_start_ms AS startMs, b.actual_end_ms AS endMs,
+                    p.actual_start_ms AS parentStartMs, p.actual_end_ms AS parentEndMs,
+                    p.business_date AS parentBusinessDate, p.host_id AS parentHostId, u.name AS parentHostName
+               FROM live_sessions b
+               JOIN studios st ON st.id = b.studio_id
+               JOIN live_sessions p ON p.id = b.parent_session_id
+               LEFT JOIN users u ON u.id = p.host_id
+              WHERE b.type = 'backup' AND b.id IN (?)`,
+            [pageBackupIds],
+          )
+        : Promise.resolve([] as AnyRow[]),
+    ]);
+
+    const mainById = new Map<number, AnyRow>();
+    for (const m of pageMains) mainById.set(Number(m.id), m);
+    const pageMainBackupsByParent = new Map<number, AnyRow[]>();
+    for (const b of pageMainBackups) {
+      const parentId = Number(b.parentId);
+      const list = pageMainBackupsByParent.get(parentId) ?? [];
+      list.push(b);
+      pageMainBackupsByParent.set(parentId, list);
+    }
+    const pageSums = new Map<number, OrderSums>();
+    for (const r of pageMainOrderAgg) {
+      const id = Number(r.sessionId);
+      const agg = pageSums.get(id) ?? { ...EMPTY_SUMS };
+      addOrderSum(agg, r.statusClass, r.cnt, r.gmv);
+      pageSums.set(id, agg);
+    }
+    const externalBackupById = new Map<number, AnyRow>();
+    for (const b of pageExternalBackups) externalBackupById.set(Number(b.id), b);
+
+    for (const root of pageRoots) {
+      const id = Number(root.id);
+      if (root.kind === 'main') {
+        const m = mainById.get(id);
+        if (!m) continue;
+        const endMs = m.endMs === null ? now : Number(m.endMs);
+        const ownBackups = pageMainBackupsByParent.get(id) ?? [];
+        const completed = ownBackups.filter((b) => b.status === 'done' && b.endMs !== null);
+        const breakdown = computeDurations(
+          { startMs: Number(m.startMs), endMs, hostId: user.id },
+          completed.map((b) => ({ hostId: String(b.hostId), startMs: Number(b.startMs), endMs: Number(b.endMs) })),
+        );
+        const sums = pageSums.get(id) ?? EMPTY_SUMS;
+        entries.push({
+          key: `main-${id}`,
+          kind: 'main',
+          id,
+          studioId: m.studioId,
+          studioName: m.studioName,
+          type: m.type,
+          businessDate: m.businessDate,
+          startMs: Number(m.startMs),
+          endMs: m.endMs === null ? null : Number(m.endMs),
+          status: m.status,
+          viewers: m.viewers === null ? null : Number(m.viewers),
+          verified: Boolean(m.verified),
+          effectiveMs: breakdown.effectiveMainMs,
+          backupMs: breakdown.backupCoveredMs,
+          grossMs: breakdown.grossMs,
+          ownGmv: sums.gmv,
+          ownOrders: sums.orders,
+          ownTmsGmv: sums.tmsGmv,
+          ownTmsOrders: sums.tmsOrders,
+          targetEndMs: m.targetEndMs === null ? null : Number(m.targetEndMs),
+          parentSessionId: null,
+          parentHostName: null,
+        });
+      } else {
+        const b = externalBackupById.get(id);
+        if (!b) continue;
+        const parentEnd = b.parentEndMs === null ? now : Number(b.parentEndMs);
+        const bStart = Number(b.startMs);
+        const bEnd = b.endMs === null ? now : Number(b.endMs);
+        const overlapMs = Math.max(0, Math.min(parentEnd, bEnd) - Math.max(Number(b.parentStartMs), bStart));
+        const ord = backupAggById.get(id) ?? EMPTY_SUMS;
+        entries.push({
+          key: `backup-${id}`,
+          kind: 'backup',
+          id,
+          studioId: b.studioId,
+          studioName: b.studioName,
+          type: 'backup',
+          businessDate: b.parentBusinessDate,
+          startMs: bStart,
+          endMs: b.endMs === null ? null : Number(b.endMs),
+          status: b.status,
+          viewers: null,
+          verified: false,
+          effectiveMs: 0,
+          backupMs: overlapMs,
+          grossMs: Math.max(0, bEnd - bStart),
+          ownGmv: ord.gmv,
+          ownOrders: ord.orders,
+          ownTmsGmv: ord.tmsGmv,
+          ownTmsOrders: ord.tmsOrders,
+          targetEndMs: null,
+          parentSessionId: Number(b.parentId),
+          parentHostName: b.parentHostId ? (b.parentHostName ?? b.parentHostId) : null,
+        });
+      }
+    }
   }
-
-  for (const b of backupRows) {
-    if (b.hostId !== user.id) continue;
-    const parent = mainById.get(Number(b.parentId));
-    if (!parent || parent.hostId === user.id) continue;
-    const parentEnd = parent.endMs === null ? now : Number(parent.endMs);
-    const bStart = Number(b.startMs);
-    const bEnd = b.endMs === null ? now : Number(b.endMs);
-    const overlapMs = Math.max(0, Math.min(parentEnd, bEnd) - Math.max(Number(parent.startMs), bStart));
-    const ord = ownRangeSums(Number(parent.id), bStart, bEnd);
-    entries.push({
-      key: `backup-${Number(b.id)}`,
-      kind: 'backup',
-      id: Number(b.id),
-      studioId: b.studioId,
-      studioName: b.studioName,
-      type: 'backup',
-      businessDate: parent.businessDate,
-      startMs: bStart,
-      endMs: b.endMs === null ? null : Number(b.endMs),
-      status: b.status,
-      viewers: null,
-      verified: false,
-      effectiveMs: 0,
-      backupMs: overlapMs,
-      grossMs: Math.max(0, bEnd - bStart),
-      ownGmv: ord.gmv,
-      ownOrders: ord.orders,
-      ownTmsGmv: ord.tmsGmv,
-      ownTmsOrders: ord.tmsOrders,
-      targetEndMs: null,
-      parentSessionId: Number(parent.id),
-      parentHostName: parent.hostId ? nameOf(parent.hostId) : null,
-    });
-  }
-
-  entries.sort((a, b) => b.startMs - a.startMs);
-
-  const performance = {
-    ownGmv: entries.reduce((sum, e) => sum + e.ownGmv, 0),
-    ownOrders: entries.reduce((sum, e) => sum + e.ownOrders, 0),
-    ownTmsGmv: entries.reduce((sum, e) => sum + e.ownTmsGmv, 0),
-    ownTmsOrders: entries.reduce((sum, e) => sum + e.ownTmsOrders, 0),
-    mainMs: entries.filter((e) => e.kind === 'main').reduce((sum, e) => sum + e.effectiveMs, 0),
-    backupMs: entries.filter((e) => e.kind === 'backup').reduce((sum, e) => sum + e.backupMs, 0),
-    viewers: entries.filter((e) => e.kind === 'main').reduce((sum, e) => sum + (e.viewers ?? 0), 0),
-    sessionsDone: entries.filter((e) => e.kind === 'main' && e.status === 'done').length,
-    sessionsTotal: entries.filter((e) => e.kind === 'main').length,
-  };
 
   // Current-month GMV target for this host. Targets are always compared against actual GMV (excluding TMS).
   const month = wibParts(now).monthStr;
@@ -264,5 +453,16 @@ export async function getHostSessions(user: SessionUser, now: number, page = 1) 
     achievementPct: targetGmv && targetGmv > 0 ? Math.round((achievedGmv / targetGmv) * 1000) / 10 : null,
   };
 
-  return { serverNow: now, hasImports, entries: page === 0 ? entries : entries.slice((page - 1) * 25, page * 25), page, pages: Math.max(1, Math.ceil(entries.length / 25)), total: entries.length, performance, monthTarget, products };
+  return {
+    serverNow: now,
+    hasImports,
+    entries,
+    byStudio,
+    page: pageNo,
+    pages,
+    total,
+    performance,
+    monthTarget,
+    products,
+  };
 }

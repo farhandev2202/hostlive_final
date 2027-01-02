@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { badRequest, conflict, dbExecute, dbQuery, getPool, notFound, withTransaction } from '@/lib/db';
-import { WIB_OFFSET_MS, wibParts, wibToEpoch } from '@/lib/time';
+import { wibParts, wibToEpoch } from '@/lib/time';
 import { writeAudit } from '@/modules/live/live-service';
 import type { SessionUser } from '@/lib/auth';
 import { z } from 'zod';
@@ -54,11 +54,86 @@ function withdrawalFailedAt(w: Row) {
 
 export const EXPENSE_CATEGORIES = ['Uang Makan', 'Perlengkapan', 'Operasional', 'Iklan'] as const;
 
+function mapFinanceOrder(o: Row, rangeStart: number): Row {
+  return {
+    ...o,
+    source: 'excel' as const,
+    carriedFromPreviousMonth: o.statusClass === 'pending' && Number(o.orderTimeMs) < rangeStart,
+    estCommission: o.estCommission === null ? null : money(o.estCommission),
+    estCommissionStandard: o.estCommissionStandard === null ? null : money(o.estCommissionStandard),
+    estCommissionAds: o.estCommissionAds === null ? null : money(o.estCommissionAds),
+    estBonus: o.estBonus === null ? null : money(o.estBonus),
+    commissionStandard: o.commissionStandard === null ? null : money(o.commissionStandard),
+    commissionAds: o.commissionAds === null ? null : money(o.commissionAds),
+    totalIncome: o.totalIncome === null ? null : money(o.totalIncome),
+    gmv: money(o.gmv),
+    orderTimeMs: Number(o.orderTimeMs),
+    settlementTimeMs: o.settlementTimeMs === null ? null : Number(o.settlementTimeMs),
+  };
+}
+
 const FINANCE_ORDER_SELECT = `SELECT o.order_id AS orderId, o.sku_id AS skuId, o.studio_id AS studioId, s.name AS studioName,
       o.product_name AS productName, o.content_type AS contentType, o.status_class AS statusClass,
       o.est_commission AS estCommission, o.est_commission_standard AS estCommissionStandard, o.est_commission_ads AS estCommissionAds, o.est_bonus AS estBonus, o.commission_standard AS commissionStandard, o.commission_ads AS commissionAds, o.total_income AS totalIncome, o.gmv,
       o.order_time_ms AS orderTimeMs, o.settlement_time_ms AS settlementTimeMs, o.import_batch_id AS importBatchId, o.updated_at AS updatedAt
       FROM orders o LEFT JOIN studios s ON s.id = o.studio_id`;
+
+export type FinanceOrderFilter = { studioId?: string | null; statusClass?: string | null; q?: string; page?: number; pageSize?: number };
+
+export async function getFinanceOrders(month: string, filter: FinanceOrderFilter = {}, now = Date.now()) {
+  const range = financeRange(month);
+  const page = Math.max(1, filter.page ?? 1);
+  const pageSize = Math.min(100, Math.max(1, filter.pageSize ?? 25));
+  const studioId = filter.studioId || null;
+  const statusClass = filter.statusClass || null;
+  const q = (filter.q ?? '').trim().toLowerCase().slice(0, 120);
+  const pool = getPool();
+
+  const finalRows = await dbQuery<Row>(pool, 'SELECT status FROM monthly_reports WHERE month = ? LIMIT 1', [month]);
+  if (finalRows[0]?.status === 'final') {
+    const versions = await dbQuery<Row>(pool, 'SELECT snapshot_json FROM finance_close_versions WHERE month = ? ORDER BY version DESC LIMIT 1', [month]);
+    if (versions[0]) {
+      const snapshot = typeof versions[0].snapshot_json === 'string' ? JSON.parse(versions[0].snapshot_json) : versions[0].snapshot_json;
+      const all: Row[] = Array.isArray(snapshot.orders) ? snapshot.orders : [];
+      const matching = all.filter((o) =>
+        (!studioId || o.studioId === studioId) &&
+        (!statusClass || o.statusClass === statusClass) &&
+        (!q || `${o.orderId} ${o.skuId} ${o.productName}`.toLowerCase().includes(q)),
+      );
+      return { orders: matching.slice((page - 1) * pageSize, page * pageSize), orderPage: page, orderPages: Math.max(1, Math.ceil(matching.length / pageSize)), orderTotal: matching.length };
+    }
+  }
+
+  const where: string[] = [
+    'o.order_time_ms < ?',
+    'o.import_batch_id IS NOT NULL',
+    `((o.status_class = 'paid' AND o.settlement_time_ms IS NOT NULL AND o.settlement_time_ms >= ? AND o.settlement_time_ms < ?)
+      OR o.status_class = 'pending'
+      OR (o.status_class IN ('review','tms') AND o.order_time_ms >= ?))`,
+  ];
+  const params: unknown[] = [range.end, range.start, range.end, range.start];
+  if (studioId) { where.push('o.studio_id = ?'); params.push(studioId); }
+  if (statusClass) { where.push('o.status_class = ?'); params.push(statusClass); }
+  if (q) {
+    const like = `%${q.replace(/[%_]/g, '\\$&')}%`;
+    where.push('(LOWER(o.order_id) LIKE ? OR LOWER(o.sku_id) LIKE ? OR LOWER(o.product_name) LIKE ?)');
+    params.push(like, like, like);
+  }
+  const whereSql = where.join(' AND ');
+  const countRows = await dbQuery<Row>(pool, `SELECT COUNT(*) AS cnt FROM orders o WHERE ${whereSql}`, params);
+  const orderTotal = Number(countRows[0]?.cnt ?? 0);
+  const rows = await dbQuery<Row>(
+    pool,
+    `${FINANCE_ORDER_SELECT} WHERE ${whereSql} ORDER BY o.order_time_ms DESC, o.order_id DESC, o.sku_id DESC LIMIT ? OFFSET ?`,
+    [...params, pageSize, (page - 1) * pageSize],
+  );
+  return {
+    orders: rows.map((o) => mapFinanceOrder(o, range.start)),
+    orderPage: page,
+    orderPages: Math.max(1, Math.ceil(orderTotal / pageSize)),
+    orderTotal,
+  };
+}
 
 export async function assertMonthOpen(conn: PoolConnection, month: string) {
   financeRange(month);
@@ -84,8 +159,7 @@ export async function getFinancePage(month: string, now: number, db: Pool | Pool
     }
   }
   const pool = db;
-  const openingBaseline = `(TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', CONCAT(op.opening_month, '-01 00:00:00')) * 1000 - ${WIB_OFFSET_MS})`;
-  const [accounts, withdrawals, expenses, assets, movements, reconciliations, openings, orders, reportRows, updateRows, studios] = await Promise.all([
+  const [accounts, withdrawals, expenses, assets, movements, reconciliations, openings, reportRows, updateRows, studios] = await Promise.all([
     dbQuery<Row>(pool, 'SELECT * FROM finance_bank_accounts ORDER BY name'),
     dbQuery<Row>(pool, `SELECT w.id, w.reference, w.studio_id, w.account_id, w.gross_amount, w.fee_amount, w.status, w.requested_at, w.received_at, w.failed_at,
         w.note, w.updated_at, w.updated_by, w.proof_uploaded_at, (w.proof_data IS NOT NULL) AS hasProof, s.name AS studioName, a.name AS accountName
@@ -96,14 +170,6 @@ export async function getFinancePage(month: string, now: number, db: Pool | Pool
     dbQuery<Row>(pool, 'SELECT * FROM finance_bank_movements ORDER BY occurred_at DESC, id DESC'),
     dbQuery<Row>(pool, 'SELECT * FROM finance_bank_reconciliations WHERE month = ?', [month]),
     dbQuery<Row>(pool, 'SELECT * FROM finance_commission_openings'),
-    dbQuery<Row>(pool, `${FINANCE_ORDER_SELECT}
-      LEFT JOIN finance_commission_openings op ON op.studio_id = o.studio_id AND op.opening_month <= ?
-      WHERE o.import_batch_id IS NOT NULL AND o.status_class <> 'tms' AND o.order_time_ms < ?
-        AND (o.studio_id IS NULL OR op.studio_id IS NULL
-          OR o.order_time_ms >= ${openingBaseline}
-          OR (o.status_class = 'paid' AND o.settlement_time_ms IS NOT NULL
-            AND o.settlement_time_ms >= ${openingBaseline} AND o.settlement_time_ms < ?))
-      ORDER BY o.order_time_ms DESC`, [month, range.end, range.end]),
     dbQuery<Row>(pool, 'SELECT * FROM monthly_reports WHERE month = ? LIMIT 1', [month]),
     dbQuery<Row>(pool, `SELECT MAX(updated_at) AS updatedAt FROM (
       SELECT MAX(updated_at) AS updated_at FROM orders UNION ALL SELECT MAX(updated_at) FROM finance_bank_accounts
@@ -113,6 +179,57 @@ export async function getFinancePage(month: string, now: number, db: Pool | Pool
       UNION ALL SELECT MAX(confirmed_at) FROM finance_commission_openings) x`),
     dbQuery<Row>(pool, 'SELECT id, name FROM studios ORDER BY sort_order, name'),
   ]);
+
+  // Only load rows needed by the page/commission calculation: current-month activity,
+  // carry-over pending orders, settlements since each studio's opening baseline, and
+  // legacy unassigned orders that affect the validation notice.
+  const orderParams: unknown[] = [range.end];
+  const importedPredicates: string[] = [];
+  const addImportedPredicate = (sql: string, params: unknown[]) => {
+    importedPredicates.push(sql);
+    orderParams.push(...params);
+  };
+  addImportedPredicate(
+    `(o.status_class = 'paid' AND o.settlement_time_ms IS NOT NULL AND o.settlement_time_ms >= ? AND o.settlement_time_ms < ?)`,
+    [range.start, range.end],
+  );
+  addImportedPredicate(`o.status_class = 'pending'`, []);
+  addImportedPredicate(`(o.status_class IN ('review','tms') AND o.order_time_ms >= ?)`, [range.start]);
+  const openingGroups = new Map<number, string[]>();
+  const noOpeningStudioIds: string[] = [];
+  for (const studio of studios) {
+    const opening = openings.find((o) => o.studio_id === studio.id && o.opening_month <= month);
+    if (opening) {
+      const baseline = financeRange(String(opening.opening_month)).start;
+      const ids = openingGroups.get(baseline) ?? [];
+      ids.push(String(studio.id));
+      openingGroups.set(baseline, ids);
+    } else {
+      noOpeningStudioIds.push(String(studio.id));
+    }
+  }
+  for (const [baseline, ids] of openingGroups) {
+    const placeholders = ids.map(() => '?').join(', ');
+    addImportedPredicate(
+      `(o.studio_id IN (${placeholders}) AND (
+        (o.status_class = 'paid' AND (
+          (o.settlement_time_ms IS NOT NULL AND o.settlement_time_ms >= ? AND o.settlement_time_ms < ?)
+          OR (o.order_time_ms >= ? AND (o.settlement_time_ms IS NULL OR o.settlement_time_ms >= ?))
+        ))
+        OR (o.status_class IN ('pending','review') AND o.order_time_ms >= ?)
+      ))`,
+      [...ids, baseline, range.end, baseline, range.end, baseline],
+    );
+  }
+  if (noOpeningStudioIds.length > 0) {
+    const placeholders = noOpeningStudioIds.map(() => '?').join(', ');
+    addImportedPredicate(`(o.studio_id IN (${placeholders}) AND o.status_class IN ('paid','pending','review'))`, noOpeningStudioIds);
+  }
+  const orderWhereSql = `o.order_time_ms < ? AND (
+    (o.import_batch_id IS NOT NULL AND (${importedPredicates.join(' OR ')}))
+    OR ((o.studio_id IS NULL OR o.studio_id = '') AND o.status_class IN ('paid','pending','review'))
+  )`;
+  const orders = await dbQuery<Row>(pool, `${FINANCE_ORDER_SELECT} WHERE ${orderWhereSql} ORDER BY o.order_time_ms DESC`, orderParams);
 
   const accountViews = accounts.filter((a) => a.opening_month <= month).map((account) => {
     const id = Number(account.id);
@@ -186,7 +303,7 @@ export async function getFinancePage(month: string, now: number, db: Pool | Pool
     const available = paid - newInTransfer - withdrawn;
     const review = lines.filter((o) => o.statusClass === 'review').reduce((sum, o) => sum + (commissionAmount(o) ?? 0), 0);
     const incomplete = new Set<string>();
-    for (const o of settledThisMonthOrders) if (o.totalIncome === null) incomplete.add(`${o.orderId}::${o.skuId}`);
+    for (const o of settledThroughEndOrders) if (o.totalIncome === null) incomplete.add(`${o.orderId}::${o.skuId}`);
     for (const o of pendingLines) {
       if (commissionAmount(o) === null || (o.statusClass === 'paid' && o.settlementTimeMs === null)) incomplete.add(`${o.orderId}::${o.skuId}`);
     }
@@ -247,9 +364,6 @@ export async function getFinancePage(month: string, now: number, db: Pool | Pool
   const estimatedTotal = withoutCommission === null ? null : withoutCommission + pendingCommission;
   const issues: string[] = [];
   if (!bankKnown) issues.push('Saldo awal bank belum dikonfirmasi.');
-  if (accountViews.some((a) => a.statementBalance === null)) issues.push('Mutasi bank belum dicocokkan untuk semua rekening.');
-  if (accountViews.some((a) => a.difference !== null && a.difference !== 0)) issues.push('Ada selisih antara saldo sistem dan mutasi bank.');
-  if (commissionStudios.some((s) => !s.confirmedOpening)) issues.push('Saldo awal TikTok per studio belum dikonfirmasi; komisi belum cair masih estimasi.');
   if (commissionStudios.some((s) => s.available < 0 || s.incompleteLines > 0)) issues.push('Rincian komisi perlu dicocokkan dengan impor dan penarikan.');
   if (commissionStudios.some((s) => s.review > 0) || orders.some((o) => !o.studioId && ['paid', 'pending', 'review'].includes(o.statusClass))) issues.push('Ada komisi yang perlu ditinjau atau belum memiliki studio.');
   if (assets.length === 0 || missingAssetValues.length > 0) issues.push('Data aset belum lengkap.');
@@ -373,6 +487,7 @@ export async function getFinancePage(month: string, now: number, db: Pool | Pool
     }),
     expenses: paidExpenses.map((e) => ({ id: Number(e.id), paidAt: Number(e.paid_at), category: e.category as string, studioId: e.studio_id as string | null, studioName: e.studioName as string | null, accountId: Number(e.account_id), accountName: e.accountName as string, amount: money(e.amount), note: e.note as string | null })),
     movements: movements.filter((m) => Number(m.occurred_at) >= range.start && Number(m.occurred_at) < range.end).map((m) => ({ id: Number(m.id), kind: m.kind as string, amount: money(m.amount), occurredAt: Number(m.occurred_at), note: m.note as string, fromAccountName: m.from_account_id == null ? null : accountNames.get(Number(m.from_account_id)) ?? null, toAccountName: m.to_account_id == null ? null : accountNames.get(Number(m.to_account_id)) ?? null })),
+    orders: orders.filter((o) => o.importBatchId !== null && (o.statusClass === 'paid' ? o.settlementTimeMs !== null && Number(o.settlementTimeMs) >= range.start && Number(o.settlementTimeMs) < range.end : o.statusClass === 'pending' ? true : Number(o.orderTimeMs) >= range.start)).map((o) => mapFinanceOrder(o, range.start)),
     studios: studios.map((s) => ({ id: s.id as string, name: s.name as string })), issues,
   };
 }
@@ -471,7 +586,26 @@ export async function applyFinanceAction(admin: SessionUser, input: FinanceActio
       } else {
         const rows = await dbQuery<Row>(conn, 'SELECT * FROM finance_assets WHERE id = ? FOR UPDATE', [input.id]);
         if (!rows[0]) throw notFound('Aset tidak ditemukan.');
-        await assertMonthOpen(conn, monthOf(Number(rows[0].acquired_at)));
+        const old = rows[0];
+        const acquiredMonth = monthOf(Number(old.acquired_at));
+        const oldDisposedAt = old.disposed_at === null || old.disposed_at === undefined ? null : Number(old.disposed_at);
+        const disposalChanged = oldDisposedAt !== input.disposedAt;
+        const oldBookValue = old.book_value === null || old.book_value === undefined ? null : Number(old.book_value);
+        const nonDisposalChanged =
+          String(old.name) !== input.name ||
+          String(old.category) !== input.category ||
+          String(old.ownership) !== input.ownership ||
+          (old.inventory_ref ?? null) !== input.inventoryRef ||
+          oldBookValue !== input.bookValue ||
+          Boolean(Number(old.is_rented)) !== input.isRented ||
+          (old.note ?? null) !== input.note;
+        // Disposal only removes the asset from later months; editing any other field
+        // or touching a finalized disposal/acquisition month still changes locked figures.
+        if (nonDisposalChanged || !disposalChanged) await assertMonthOpen(conn, acquiredMonth);
+        if (disposalChanged) {
+          if (oldDisposedAt !== null) await assertMonthOpen(conn, monthOf(oldDisposedAt));
+          if (input.disposedAt !== null) await assertMonthOpen(conn, monthOf(input.disposedAt));
+        }
         await dbExecute(conn, 'UPDATE finance_assets SET name = ?, category = ?, ownership = ?, inventory_ref = ?, book_value = ?, is_rented = ?, disposed_at = ?, note = ?, correction_reason = ?, updated_at = ?, updated_by = ? WHERE id = ?', [input.name, input.category, input.ownership, input.inventoryRef, input.bookValue, input.isRented ? 1 : 0, input.disposedAt, input.note, input.reason, now, admin.id, input.id]);
         entityId = String(input.id);
       }

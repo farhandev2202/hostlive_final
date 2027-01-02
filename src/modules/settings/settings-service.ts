@@ -443,6 +443,10 @@ export async function updateUser(admin: SessionUser, userId: string, input: Upda
       await dbExecute(conn, 'DELETE FROM auth_sessions WHERE user_id = ?', [userId]);
       sessionsRevoked = true;
     }
+    if (Boolean(cur.active) && !nextActive) {
+      await dbExecute(conn, 'DELETE FROM auth_sessions WHERE user_id = ?', [userId]);
+      sessionsRevoked = true;
+    }
 
     await dbExecute(conn, 'UPDATE users SET username = ?, password_hash = ?, name = ?, initials = ?, role = ?, active = ? WHERE id = ?', [
       nextUsername,
